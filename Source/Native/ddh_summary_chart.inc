@@ -797,6 +797,9 @@ static void DdhSummaryChartRender(void)
                              g_ddhSummaryX + 0.060f, rowY + 0.001f,
                              g_ddhSummaryX + 0.060f + width, rowY - 0.010f);
         }
+        DdhSummaryText(60 + t, typeNames[language][t],
+                       g_ddhSummaryX + 0.0655f, rowY - 0.0005f,
+                       g_ddhSummaryFont * 0.66f, 0xE0000000u);
         DdhSummaryText(14 + t,
                        typeNames[language][t],
                        g_ddhSummaryX + 0.064f, rowY + 0.0008f,
