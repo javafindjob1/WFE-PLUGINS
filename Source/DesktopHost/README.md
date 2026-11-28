@@ -37,6 +37,7 @@ cd <DeathSettlement>
 
 设置命令同时保存游戏内阵亡总结开关和界面语言；语言支持 `EN`、`RU`、`SE`、
 `DE`、`VN`、`CN`、`KR`、`ES`、`PT`。
+同一命令还保存界面皮肤：`ember`、`frost`、`crimson`、`jade`。
 
 Vue 静态资源嵌入 exe，不依赖同目录网页文件。WebView2 Runtime 仍需系统已安装。
 

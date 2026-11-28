@@ -9,8 +9,9 @@ import {
   setLanguage,
   t,
 } from './i18n'
+import { setSkin } from './skin'
 import { useSnapshot } from './useSnapshot'
-import type { AppLanguage, EventUnitFilter } from './types'
+import type { AppLanguage, AppSkin, EventUnitFilter } from './types'
 
 type TabId = 'deaths' | 'events' | 'units'
 
@@ -57,6 +58,7 @@ const historyOpen = ref(false)
 const settingsOpen = ref(false)
 const settingsDraftShowInGameDeathSummary = ref(true)
 const settingsDraftLanguage = ref<AppLanguage>('CN')
+const settingsDraftSkin = ref<AppSkin>('ember')
 
 const desktop = computed(() => snapshot.value.desktop)
 const statusText = computed(() =>
@@ -70,7 +72,9 @@ watch(settings, value => {
   if (!value) return
   settingsDraftShowInGameDeathSummary.value = value.showInGameDeathSummary
   settingsDraftLanguage.value = value.language
+  settingsDraftSkin.value = value.skin
   setLanguage(value.language)
+  setSkin(value.skin)
 })
 
 watch(settingsSaved, saved => {
@@ -88,6 +92,7 @@ function openSettings() {
   settingsOpen.value = true
   settingsDraftShowInGameDeathSummary.value = settings.value?.showInGameDeathSummary ?? true
   settingsDraftLanguage.value = settings.value?.language ?? currentLanguage.value
+  settingsDraftSkin.value = settings.value?.skin ?? 'ember'
   requestSettings()
 }
 
@@ -96,7 +101,11 @@ function closeSettings() {
 }
 
 function applySettings() {
-  saveSettings(settingsDraftShowInGameDeathSummary.value, settingsDraftLanguage.value)
+  saveSettings(
+    settingsDraftShowInGameDeathSummary.value,
+    settingsDraftLanguage.value,
+    settingsDraftSkin.value,
+  )
 }
 
 function selectHistory(sessionId: string) {
@@ -373,6 +382,21 @@ function loadSettlementPage(request: {
             <option value="KR">한국어</option>
             <option value="ES">Español</option>
             <option value="PT">Português</option>
+          </select>
+        </label>
+
+        <label class="settings-select-row">
+          <span class="settings-copy">
+            <strong>{{ t('settings.skin') }}</strong>
+          </span>
+          <select
+            v-model="settingsDraftSkin"
+            :disabled="settingsLoading || settingsSaving"
+          >
+            <option value="ember">{{ t('skin.ember') }}</option>
+            <option value="frost">{{ t('skin.frost') }}</option>
+            <option value="crimson">{{ t('skin.crimson') }}</option>
+            <option value="jade">{{ t('skin.jade') }}</option>
           </select>
         </label>
 

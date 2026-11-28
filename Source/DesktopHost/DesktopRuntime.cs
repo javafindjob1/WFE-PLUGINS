@@ -15,6 +15,7 @@ internal sealed class DesktopRuntime : IDisposable
     private bool _autoAttach = true;
     private bool _showInGameDeathSummary = Settings.LoadShowInGameDeathSummary();
     private string _uiLanguage = Settings.LoadUiLanguage();
+    private string _uiSkin = Settings.LoadUiSkin();
 
     public DesktopRuntime()
     {
@@ -29,10 +30,11 @@ internal sealed class DesktopRuntime : IDisposable
 
     public bool ShowInGameDeathSummary => _showInGameDeathSummary;
     public string UiLanguage => _uiLanguage;
+    public string UiSkin => _uiSkin;
 
-    public void SaveUiSettings(bool showInGameDeathSummary, string language)
+    public void SaveUiSettings(bool showInGameDeathSummary, string language, string skin)
     {
-        Settings.SaveUiSettings(showInGameDeathSummary, language);
+        Settings.SaveUiSettings(showInGameDeathSummary, language, skin);
         _showInGameDeathSummary = showInGameDeathSummary;
         _uiLanguage = (language ?? "").Trim().ToUpperInvariant() switch
         {
@@ -44,6 +46,13 @@ internal sealed class DesktopRuntime : IDisposable
             var value when value is "EN" or "RU" or "SE" or "DE" or "VN" or "CN" or "KR" or "ES" or "PT"
                 => value,
             _ => Settings.DefaultUiLanguage,
+        };
+        _uiSkin = (skin ?? "").Trim().ToLowerInvariant() switch
+        {
+            "frost" => "frost",
+            "crimson" => "crimson",
+            "jade" => "jade",
+            _ => Settings.DefaultUiSkin,
         };
     }
 

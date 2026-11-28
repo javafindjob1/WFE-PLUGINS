@@ -309,6 +309,7 @@ static int DdhDbOpen(void)
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language','CN');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_en','0');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_id','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_skin','ember');"
         "PRAGMA user_version=8;";
 
     char* err = NULL;

@@ -64,7 +64,9 @@ public sealed class Settings
     private const string UiLanguageKey = "ui_language";
     private const string UiLanguageEnglishKey = "ui_language_en";
     private const string UiLanguageIdKey = "ui_language_id";
+    private const string UiSkinKey = "ui_skin";
     public const string DefaultUiLanguage = "CN";
+    public const string DefaultUiSkin = "ember";
 
     public static bool LoadShowInGameDeathSummary()
     {
@@ -140,7 +142,47 @@ public sealed class Settings
         }
     }
 
-    public static void SaveUiSettings(bool showInGameDeathSummary, string language)
+    public static string LoadUiSkin()
+    {
+        try
+        {
+            string path = DdhEventDb.FixedPath;
+            if (!File.Exists(path) || !Sqlite.Available) return DefaultUiSkin;
+            using SqliteConnection? conn = SqliteConnection.Open(path, out string openError);
+            if (conn == null)
+            {
+                Log.Warn("读取界面皮肤失败：" + openError);
+                return DefaultUiSkin;
+            }
+            if (!conn.Exec(SettingsTableSql, out string schemaError))
+            {
+                Log.Warn("初始化界面皮肤表失败：" + schemaError);
+                return DefaultUiSkin;
+            }
+
+            string skin = DefaultUiSkin;
+            if (!conn.Query(
+                    "SELECT value FROM app_settings WHERE key=?1;",
+                    new object[] { UiSkinKey },
+                    row => skin = NormalizeSkin(row.GetString(0)),
+                    out string queryError) &&
+                queryError.Length > 0)
+            {
+                Log.Warn("读取界面皮肤失败：" + queryError);
+            }
+            return NormalizeSkin(skin);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取界面皮肤失败：" + ex.Message);
+            return DefaultUiSkin;
+        }
+    }
+
+    public static void SaveUiSettings(
+        bool showInGameDeathSummary,
+        string language,
+        string skin)
     {
         string path = DdhEventDb.FixedPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -189,6 +231,12 @@ public sealed class Settings
                     },
                     out string languageIdError))
                 throw new InvalidOperationException(languageIdError);
+            if (!conn.Execute(
+                    "INSERT INTO app_settings(key,value) VALUES(?1,?2) " +
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                    new object[] { UiSkinKey, NormalizeSkin(skin) },
+                    out string skinError))
+                throw new InvalidOperationException(skinError);
             if (!conn.Commit(out string commitError))
                 throw new InvalidOperationException(commitError);
         }
@@ -201,7 +249,7 @@ public sealed class Settings
 
     public static void SaveShowInGameDeathSummary(bool enabled)
     {
-        SaveUiSettings(enabled, LoadUiLanguage());
+        SaveUiSettings(enabled, LoadUiLanguage(), LoadUiSkin());
     }
 
     private static string NormalizeLanguage(string? language)
@@ -236,6 +284,17 @@ public sealed class Settings
             "ES" => 7,
             "PT" => 8,
             _ => 0,
+        };
+    }
+
+    private static string NormalizeSkin(string? skin)
+    {
+        return (skin ?? "").Trim().ToLowerInvariant() switch
+        {
+            "frost" => "frost",
+            "crimson" => "crimson",
+            "jade" => "jade",
+            _ => DefaultUiSkin,
         };
     }
 

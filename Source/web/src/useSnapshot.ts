@@ -3,6 +3,7 @@ import { emptySnapshot } from './format'
 import { t } from './i18n'
 import type {
   AppLanguage,
+  AppSkin,
   AppSettings,
   EventPage,
   EventUnitFilter,
@@ -234,11 +235,21 @@ export function useSnapshot() {
     settingsError.value = ''
     post({ type: 'dss-command', action: 'settings-get' })
   }
-  const saveSettings = (showInGameDeathSummary: boolean, language: AppLanguage) => {
+  const saveSettings = (
+    showInGameDeathSummary: boolean,
+    language: AppLanguage,
+    skin: AppSkin,
+  ) => {
     settingsSaving.value = true
     settingsSaved.value = false
     settingsError.value = ''
-    post({ type: 'dss-command', action: 'settings-save', showInGameDeathSummary, language })
+    post({
+      type: 'dss-command',
+      action: 'settings-save',
+      showInGameDeathSummary,
+      language,
+      skin,
+    })
   }
 
   return {

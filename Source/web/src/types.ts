@@ -155,10 +155,12 @@ export interface HistoryItem {
 }
 
 export type AppLanguage = 'EN' | 'RU' | 'SE' | 'DE' | 'VN' | 'CN' | 'KR' | 'ES' | 'PT'
+export type AppSkin = 'ember' | 'frost' | 'crimson' | 'jade'
 
 export interface AppSettings {
   showInGameDeathSummary: boolean
   language: AppLanguage
+  skin: AppSkin
 }
 
 export interface BreakdownRow {

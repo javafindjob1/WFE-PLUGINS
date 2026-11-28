@@ -375,7 +375,8 @@ internal sealed class DesktopWindow : Form
             {
                 _runtime.SaveUiSettings(
                     JsonBool(root, "showInGameDeathSummary", fallback: true),
-                    JsonString(root, "language"));
+                    JsonString(root, "language"),
+                    JsonString(root, "skin"));
                 UpdateWindowTitle();
             }
             PostSettingsState(saved: action == "settings-save");
@@ -398,6 +399,7 @@ internal sealed class DesktopWindow : Form
             {
                 showInGameDeathSummary = _runtime.ShowInGameDeathSummary,
                 language = _runtime.UiLanguage,
+                skin = _runtime.UiSkin,
             },
         });
     }
