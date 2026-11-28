@@ -724,14 +724,13 @@ static void DdhSummaryChartRender(void)
                       g_ddhSummaryX - 0.012f, g_ddhSummaryY + 0.012f,
                       g_ddhSummaryX + g_ddhSummaryW, g_ddhSummaryY - g_ddhSummaryH);
     DdhSummaryFrameShow(g_ddhSummaryBg, 1);
-    /* Create every type bar before any text frame. If a zero-damage type first
-       acquires a colored bar in a later render, the new backdrop must not be
-       appended above a text frame created by an earlier summary. */
+    /* Keep a stable stack: black tracks, colored fills, then text. If a
+       zero-damage type first acquires a colored bar in a later render, the new
+       backdrop must not be appended above an existing text frame. */
     for (int t = 0; t < DDH_SUMMARY_CHART_TYPES; ++t)
-    {
-        DdhSummaryBarFrame(20 + t);
         DdhSummaryBarFrame(60 + t);
-    }
+    for (int t = 0; t < DDH_SUMMARY_CHART_TYPES; ++t)
+        DdhSummaryBarFrame(20 + t);
     if (g_ddhSummaryCollapsed)
     {
         DdhSummaryChartRenderCollapsed();
