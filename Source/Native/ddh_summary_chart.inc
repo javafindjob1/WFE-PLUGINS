@@ -714,7 +714,7 @@ static void DdhSummaryChartRender(void)
             {
                 ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
                     ((void*)(uintptr_t)g_ddhSummaryBg, 0,
-                     "UI\\Widgets\\EscMenu\\Human\\human-options-menu-background.blp", 0u, 0u,
+                     "UI\\Widgets\\EscMenu\\Human\\human-options-menu-background.blp", 0xFFu, 1u,
                      "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp", 1u);
             }
             __except (EXCEPTION_EXECUTE_HANDLER) { }
