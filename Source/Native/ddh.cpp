@@ -3455,6 +3455,51 @@ static int DdhLocalPlayerSlot(void)
     return slot < 24u ? (int)slot : -1;
 }
 
+static volatile LONG g_ddhSummaryDisplayEnabled = -1;
+static volatile LONG g_ddhSummaryDisplayCheckedAt = 0;
+
+/* Desktop and the WFE module share app_settings in ddh-events.db. Keep the
+   default enabled so existing installations retain the current behavior. */
+static bool DdhSummaryDisplayEnabled(void)
+{
+    const DWORD now = GetTickCount();
+    const DWORD last = (DWORD)InterlockedCompareExchange(
+        &g_ddhSummaryDisplayCheckedAt, 0, 0);
+    if (g_ddhSummaryDisplayEnabled < 0 || (DWORD)(now - last) >= 500u)
+    {
+        const int enabled = DdhDbReadAppSettingInt("ingame_death_summary", 1);
+
+        const LONG previous = InterlockedExchange(
+            &g_ddhSummaryDisplayEnabled, enabled ? 1 : 0);
+        InterlockedExchange(&g_ddhSummaryDisplayCheckedAt, (LONG)now);
+        if (previous >= 0 && previous != (enabled ? 1 : 0))
+            LogLine("阵亡总结：游戏内显示已%s", enabled ? "开启" : "关闭");
+    }
+    return g_ddhSummaryDisplayEnabled != 0;
+}
+
+static volatile LONG g_ddhSummaryLanguage = -1;
+static volatile LONG g_ddhSummaryLanguageCheckedAt = 0;
+
+/* 0=CN 1=EN 2=RU 3=SE 4=DE 5=VN 6=KR 7=ES 8=PT */
+static int DdhSummaryLanguageId(void)
+{
+    const DWORD now = GetTickCount();
+    const DWORD last = (DWORD)InterlockedCompareExchange(
+        &g_ddhSummaryLanguageCheckedAt, 0, 0);
+    if (g_ddhSummaryLanguage < 0 || (DWORD)(now - last) >= 500u)
+    {
+        int language = DdhDbReadAppSettingInt("ui_language_id", -1);
+        if (language < 0 || language > 8)
+            language = DdhDbReadAppSettingInt("ui_language_en", 0) ? 1 : 0;
+        InterlockedExchange(&g_ddhSummaryLanguage, language);
+        InterlockedExchange(&g_ddhSummaryLanguageCheckedAt, (LONG)now);
+    }
+    const int value = (int)InterlockedCompareExchange(
+        &g_ddhSummaryLanguage, 0, 0);
+    return value >= 0 && value <= 8 ? value : 0;
+}
+
 static void DdhSelfSummaryReset(const DdhEvent* e)
 {
     memset(&g_selfSummary, 0, sizeof(g_selfSummary));
@@ -3601,27 +3646,103 @@ static void DdhShowSummaryText(const char* utf8)
 
 static void DdhSelfSummaryShow(void)
 {
+    if (!DdhSummaryDisplayEnabled())
+    {
+        InterlockedExchange(&g_selfSummary.pending, 0);
+        DdhSummaryChartHide();
+        return;
+    }
     if (InterlockedExchange(&g_selfSummary.pending, 0) == 0) return;
     if (!g_selfSummary.hero || !g_selfSummary.dead) return;
     if (DdhSummaryChartShow(g_selfSummary.hero)) return;
 
     char text[1024] = { 0 };
+    static const char* summaryFormats[9] = {
+        "【阵亡总结】%s\n", "Death Summary: %s\n", "Сводка смерти: %s\n",
+        "Dödssammanfattning: %s\n", "Todesübersicht: %s\n",
+        "Tổng kết tử vong: %s\n", "사망 요약: %s\n",
+        "Resumen de muerte: %s\n", "Resumo de morte: %s\n"
+    };
+    static const char* damageTakenFormats[9] = {
+        "承受伤害 %.0f · %u 笔\n", "Damage taken %.0f · %u hits\n",
+        "Получено урона %.0f · %u попаданий\n",
+        "Skada mottagen %.0f · %u träffar\n",
+        "Erlittener Schaden %.0f · %u Treffer\n",
+        "Sát thương nhận %.0f · %u đòn\n",
+        "받은 피해 %.0f · %u회\n",
+        "Daño recibido %.0f · %u impactos\n",
+        "Dano recebido %.0f · %u acertos\n"
+    };
+    static const char* maxHitFormats[9] = {
+        "最大单次 %.0f · 最惨 1 秒 %.0f\n", "Max hit %.0f · Worst 1s %.0f\n",
+        "Макс. удар %.0f · Худшая 1 с %.0f\n",
+        "Största träff %.0f · Värsta 1 s %.0f\n",
+        "Max. Treffer %.0f · Schlimmste 1 s %.0f\n",
+        "Đòn cao nhất %.0f · 1 giây nặng nhất %.0f\n",
+        "최대 타격 %.0f · 최악의 1초 %.0f\n",
+        "Golpe máximo %.0f · Peor 1 s %.0f\n",
+        "Maior golpe %.0f · Pior 1 s %.0f\n"
+    };
+    static const char* combatFormats[9] = {
+        "战斗 %.1f 秒 · 秒伤 %.0f\n", "Combat %.1fs · DPS %.0f\n",
+        "Бой %.1f с · DPS %.0f\n", "Strid %.1f s · DPS %.0f\n",
+        "Kampf %.1f s · DPS %.0f\n", "Giao chiến %.1f giây · DPS %.0f\n",
+        "전투 %.1f초 · DPS %.0f\n", "Combate %.1f s · DPS %.0f\n",
+        "Combate %.1f s · DPS %.0f\n"
+    };
+    static const char* fatalFormats[9] = {
+        "致命一击 %s %.0f（%s · %s）\n", "Fatal hit %s %.0f (%s · %s)\n",
+        "Смертельный удар %s %.0f (%s · %s)\n",
+        "Dödande träff %s %.0f (%s · %s)\n",
+        "Tödlicher Treffer %s %.0f (%s · %s)\n",
+        "Đòn chí mạng %s %.0f (%s · %s)\n",
+        "치명타 %s %.0f (%s · %s)\n",
+        "Golpe fatal %s %.0f (%s · %s)\n",
+        "Golpe fatal %s %.0f (%s · %s)\n"
+    };
+    static const char* attackLabels[9] = {
+        "普攻", "Attack", "Атака", "Attack", "Angriff",
+        "Đánh thường", "공격", "Ataque", "Ataque"
+    };
+    static const char* spellLabels[9] = {
+        "技能", "Spell", "Заклинание", "Spell", "Zauber",
+        "Phép", "주문", "Hechizo", "Feitiço"
+    };
+    static const char* physicalLabels[9] = {
+        "物理", "Physical", "Физический", "Fysisk", "Physisch",
+        "Vật lý", "물리", "Físico", "Físico"
+    };
+    static const char* magicLabels[9] = {
+        "法术", "Magic", "Магия", "Magi", "Magie",
+        "Phép", "마법", "Magia", "Magia"
+    };
+    static const char* sourceLabels[9] = {
+        "伤害来源：", "Damage sources: ", "Источники урона: ",
+        "Skadekällor: ", "Schadensquellen: ", "Nguồn sát thương: ",
+        "피해 출처: ", "Fuentes de daño: ", "Origens do dano: "
+    };
+    const int language = DdhSummaryLanguageId();
     const double seconds = (g_selfSummary.firstTick && g_selfSummary.lastTick > g_selfSummary.firstTick)
         ? (double)(g_selfSummary.lastTick - g_selfSummary.firstTick) / 1000.0 : 0.0;
     const double dps = seconds > 0.05 ? g_selfSummary.net / seconds : 0.0;
 
-    DdhAppendFmt(text, sizeof(text), "【阵亡总结】%s\n",
+    DdhAppendFmt(text, sizeof(text), summaryFormats[language],
                  g_selfSummary.label[0] ? g_selfSummary.label : DdhCodeText(g_selfSummary.code));
-    DdhAppendFmt(text, sizeof(text), "承受伤害 %.0f · %u 笔\n",
+    DdhAppendFmt(text, sizeof(text), damageTakenFormats[language],
                  g_selfSummary.net, g_selfSummary.hits);
-    DdhAppendFmt(text, sizeof(text), "最大单次 %.0f · 最惨 1 秒 %.0f\n",
+    DdhAppendFmt(text, sizeof(text), maxHitFormats[language],
                  (double)g_selfSummary.maxHit, g_selfSummary.peakSecond);
-    DdhAppendFmt(text, sizeof(text), "战斗 %.1f 秒 · 秒伤 %.0f\n", seconds, dps);
-    DdhAppendFmt(text, sizeof(text), "致命一击 %s %.0f（%s · %s）\n",
+    DdhAppendFmt(text, sizeof(text), combatFormats[language],
+                 seconds, dps);
+    DdhAppendFmt(text, sizeof(text), fatalFormats[language],
                  g_selfSummary.fatalLabel[0] ? g_selfSummary.fatalLabel : "?",
                  g_selfSummary.fatalDamage,
-                 (g_selfSummary.fatalFlag & 0x100u) ? "普攻" : "技能",
-                 g_selfSummary.fatalPhysical ? "物理" : "法术");
+                 (g_selfSummary.fatalFlag & 0x100u)
+                    ? attackLabels[language]
+                    : spellLabels[language],
+                 g_selfSummary.fatalPhysical
+                    ? physicalLabels[language]
+                    : magicLabels[language]);
 
     uint8_t used[DDH_SRC_MAX] = { 0 };
     int added = 0;
@@ -3641,7 +3762,7 @@ static void DdhSelfSummaryShow(void)
             ? s->net * 100.0 / g_selfSummary.net : 0.0;
         if (added == 0)
         {
-            DdhAppendFmt(text, sizeof(text), "伤害来源：");
+            DdhAppendFmt(text, sizeof(text), sourceLabels[language]);
             added = 1;
         }
         else

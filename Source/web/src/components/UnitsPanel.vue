@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { formatAddr, formatCompact, playerText, unitIdentity } from '../format'
+import { t } from '../i18n'
 import type { UnitRow } from '../types'
 
 const ATTACK_SPEED_FREQUENCY_CAP = 5
@@ -48,19 +49,19 @@ function frequency(row: UnitRow): string {
           <table class="data-table units-table">
           <thead>
             <tr>
-              <th>类型码</th>
-              <th>单位名称（称谓）</th>
-              <th>最小攻击力</th>
-              <th>最大攻击力</th>
-              <th>攻击范围</th>
-              <th>护甲</th>
-              <th>攻击速度</th>
-              <th>攻击间隔</th>
-              <th>攻击频率</th>
-              <th>蝗虫</th>
-              <th>镜像</th>
-              <th>玩家</th>
-              <th>地址</th>
+              <th>{{ t('columns.typeCode') }}</th>
+              <th>{{ t('columns.unitIdentity') }}</th>
+              <th>{{ t('columns.damageMin') }}</th>
+              <th>{{ t('columns.damageMax') }}</th>
+              <th>{{ t('columns.attackRange') }}</th>
+              <th>{{ t('columns.armor') }}</th>
+              <th>{{ t('columns.attackSpeed') }}</th>
+              <th>{{ t('columns.attackInterval') }}</th>
+              <th>{{ t('columns.attackFrequency') }}</th>
+              <th>{{ t('columns.locust') }}</th>
+              <th>{{ t('columns.illusion') }}</th>
+              <th>{{ t('columns.player') }}</th>
+              <th>{{ t('columns.address') }}</th>
             </tr>
           </thead>
           <colgroup>
@@ -77,8 +78,8 @@ function frequency(row: UnitRow): string {
               <td class="number">{{ positive(row.attackSpeed) }}</td>
               <td class="number">{{ positive(row.attackInterval) }}</td>
               <td class="number">{{ frequency(row) }}</td>
-              <td>{{ row.locust ? '是' : '否' }}</td>
-              <td>{{ row.illusion ? '是' : '否' }}</td>
+              <td>{{ t(row.locust ? 'common.yes' : 'common.no') }}</td>
+              <td>{{ t(row.illusion ? 'common.yes' : 'common.no') }}</td>
               <td>{{ playerText(row.ownerSlot) }}</td>
               <td class="mono muted">{{ formatAddr(row.addr) }}</td>
             </tr>
@@ -87,8 +88,8 @@ function frequency(row: UnitRow): string {
         </div>
         <div v-if="filtered.length === 0" class="table-empty-overlay">
           <div class="table-empty-message">
-            <strong>暂无战场单位</strong>
-            <span>单位属性由 ddh 写入 SQLite 后会显示在这里。</span>
+            <strong>{{ t('units.empty') }}</strong>
+            <span>{{ t('units.emptyDescription') }}</span>
           </div>
         </div>
       </div>

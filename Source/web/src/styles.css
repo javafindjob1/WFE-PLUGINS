@@ -118,6 +118,7 @@ button {
   color: #a8a294;
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .tabs small {
@@ -1160,21 +1161,6 @@ button {
   background: #c42b1c;
 }
 
-.connection-pill {
-  height: 27px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 9px;
-  border: 1px solid rgba(157, 147, 123, 0.16);
-  border-radius: 14px;
-  color: #7e796f;
-  background: rgba(0, 0, 0, 0.18);
-  font-size: 8px;
-  white-space: nowrap;
-}
-
-.connection-pill i,
 .status-dot {
   width: 6px;
   height: 6px;
@@ -1183,23 +1169,9 @@ button {
   background: #776e5c;
 }
 
-.connection-pill.online {
-  color: #d9b968;
-}
-
-.connection-pill.online i,
 .status-dot.online {
   background: #d8a945;
   box-shadow: 0 0 7px rgba(226, 177, 70, 0.46);
-}
-
-.connection-pill.ready {
-  color: #82ceb9;
-}
-
-.connection-pill.ready i {
-  background: #63c4a9;
-  box-shadow: 0 0 7px rgba(85, 205, 169, 0.55);
 }
 
 .desktop-status {
@@ -1256,6 +1228,225 @@ button {
   inset: 0;
   border: 0;
   background: rgba(0, 0, 0, 0.38);
+}
+
+.settings-backdrop {
+  position: fixed;
+  z-index: 29;
+  inset: 0;
+  border: 0;
+  background: rgba(5, 6, 4, 0.68);
+  backdrop-filter: blur(3px);
+}
+
+.settings-dialog {
+  position: fixed;
+  z-index: 30;
+  top: 50%;
+  left: 50%;
+  width: min(470px, calc(100vw - 36px));
+  display: grid;
+  overflow: hidden;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(222, 178, 80, 0.42);
+  border-radius: 7px;
+  color: #d8cfbb;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(154, 111, 35, 0.16), transparent 36%),
+    #181914;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.62);
+}
+
+.settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px 13px;
+  border-bottom: 1px solid rgba(204, 170, 94, 0.18);
+}
+
+.settings-heading h2 {
+  margin: 4px 0 0;
+  color: #f2dfb4;
+  font-size: 18px;
+}
+
+.settings-heading > button {
+  width: 30px;
+  height: 30px;
+  border: 1px solid rgba(204, 170, 94, 0.2);
+  border-radius: 4px;
+  color: #968d7e;
+  background: transparent;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.settings-heading > button:hover,
+.settings-heading > button:focus-visible {
+  border-color: rgba(226, 184, 90, 0.52);
+  color: #ffe0a0;
+}
+
+.settings-body {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+}
+
+.settings-toggle-row,
+.settings-select-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px;
+  padding: 14px;
+  border: 1px solid rgba(204, 170, 94, 0.16);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.018);
+  cursor: pointer;
+}
+
+.settings-select-row {
+  cursor: default;
+}
+
+.settings-select-row select {
+  min-width: 128px;
+  height: 32px;
+  padding: 0 30px 0 10px;
+  border: 1px solid rgba(202, 177, 118, 0.28);
+  border-radius: 4px;
+  color: #e5d7b8;
+  background: #23241e;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.settings-select-row select:hover,
+.settings-select-row select:focus-visible {
+  border-color: rgba(226, 184, 90, 0.58);
+}
+
+.settings-select-row select:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.settings-copy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.settings-copy strong {
+  color: #e8dcc3;
+  font-size: 12px;
+}
+
+.settings-copy small {
+  color: #81796b;
+  font-size: 9px;
+  line-height: 1.55;
+}
+
+.settings-toggle-row input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.settings-switch {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border: 1px solid rgba(189, 177, 150, 0.3);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.32);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.settings-switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #8d8473;
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.settings-toggle-row input:focus-visible + .settings-switch {
+  outline: 1px solid rgba(255, 224, 158, 0.75);
+  outline-offset: 2px;
+}
+
+.settings-toggle-row input:checked + .settings-switch {
+  border-color: rgba(103, 194, 174, 0.62);
+  background: rgba(71, 155, 133, 0.22);
+}
+
+.settings-toggle-row input:checked + .settings-switch i {
+  transform: translateX(18px);
+  background: #83d2bf;
+  box-shadow: 0 0 8px rgba(85, 205, 169, 0.42);
+}
+
+.settings-toggle-row input:disabled + .settings-switch {
+  opacity: 0.45;
+}
+
+.settings-feedback {
+  margin: 0;
+  color: #8f8778;
+  font-size: 9px;
+  line-height: 1.6;
+}
+
+.settings-feedback.error {
+  color: #d77b6f;
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 13px 18px 16px;
+  border-top: 1px solid rgba(204, 170, 94, 0.14);
+  background: rgba(0, 0, 0, 0.1);
+}
+
+.settings-actions button {
+  min-width: 78px;
+  height: 31px;
+  padding: 0 13px;
+  border: 1px solid rgba(202, 177, 118, 0.22);
+  border-radius: 4px;
+  color: #aaa18f;
+  background: rgba(255, 255, 255, 0.025);
+  cursor: pointer;
+}
+
+.settings-actions button:hover,
+.settings-actions button:focus-visible {
+  border-color: rgba(226, 184, 90, 0.5);
+  color: #ffe0a0;
+}
+
+.settings-actions button.primary {
+  border-color: rgba(103, 194, 174, 0.5);
+  color: #a6e1d6;
+  background: rgba(81, 166, 144, 0.14);
+}
+
+.settings-actions button:disabled {
+  opacity: 0.45;
+  cursor: wait;
 }
 
 .drawer-heading {

@@ -4,9 +4,9 @@ using System.Text;
 namespace War3DeathSettlement.Core;
 
 /// <summary>
-/// 极简设置持久化（exe 同目录的 War3DeathSettlement.ini）。
-/// 只存几项：轮询间隔、自动连接、上次连接的进程名/强制版本。
-/// 写失败的唯一后果是下次启动回到默认值，不影响功能。
+/// 旧版 ini 设置与 SQLite 用户界面的功能设置。
+/// ini 继续保存轮询间隔、自动连接和进程参数；阵亡总结开关与界面语言
+/// 写入 ddh-events.db 的 app_settings 表，供桌面端和 WFE 模块共同读取。
 /// </summary>
 public sealed class Settings
 {
@@ -54,6 +54,190 @@ public sealed class Settings
     }
 
     public static string DefaultPath => Path.Combine(AppContext.BaseDirectory, "War3DeathSettlement.ini");
+
+    private const string SettingsTableSql =
+        "CREATE TABLE IF NOT EXISTS app_settings(" +
+        "key TEXT PRIMARY KEY," +
+        "value TEXT NOT NULL" +
+        ");";
+    private const string ShowInGameDeathSummaryKey = "ingame_death_summary";
+    private const string UiLanguageKey = "ui_language";
+    private const string UiLanguageEnglishKey = "ui_language_en";
+    private const string UiLanguageIdKey = "ui_language_id";
+    public const string DefaultUiLanguage = "CN";
+
+    public static bool LoadShowInGameDeathSummary()
+    {
+        try
+        {
+            string path = DdhEventDb.FixedPath;
+            if (!File.Exists(path) || !Sqlite.Available) return true;
+            using SqliteConnection? conn = SqliteConnection.Open(path, out string openError);
+            if (conn == null)
+            {
+                Log.Warn("读功能开关失败：" + openError);
+                return true;
+            }
+            if (!conn.Exec(SettingsTableSql, out string schemaError))
+            {
+                Log.Warn("初始化功能开关表失败：" + schemaError);
+                return true;
+            }
+
+            bool enabled = true;
+            if (!conn.Query(
+                    "SELECT value FROM app_settings WHERE key=?1;",
+                    new object[] { ShowInGameDeathSummaryKey },
+                    row => enabled = row.GetString(0) is "1" or "true" or "yes" or "on",
+                    out string queryError) &&
+                queryError.Length > 0)
+            {
+                Log.Warn("读功能开关失败：" + queryError);
+            }
+            return enabled;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读功能开关失败：" + ex.Message);
+        }
+        return true;
+    }
+
+    public static string LoadUiLanguage()
+    {
+        try
+        {
+            string path = DdhEventDb.FixedPath;
+            if (!File.Exists(path) || !Sqlite.Available) return DefaultUiLanguage;
+            using SqliteConnection? conn = SqliteConnection.Open(path, out string openError);
+            if (conn == null)
+            {
+                Log.Warn("读取界面语言失败：" + openError);
+                return DefaultUiLanguage;
+            }
+            if (!conn.Exec(SettingsTableSql, out string schemaError))
+            {
+                Log.Warn("初始化界面语言表失败：" + schemaError);
+                return DefaultUiLanguage;
+            }
+
+            string language = DefaultUiLanguage;
+            if (!conn.Query(
+                    "SELECT value FROM app_settings WHERE key=?1;",
+                    new object[] { UiLanguageKey },
+                    row => language = NormalizeLanguage(row.GetString(0)),
+                    out string queryError) &&
+                queryError.Length > 0)
+            {
+                Log.Warn("读取界面语言失败：" + queryError);
+            }
+            return NormalizeLanguage(language);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取界面语言失败：" + ex.Message);
+            return DefaultUiLanguage;
+        }
+    }
+
+    public static void SaveUiSettings(bool showInGameDeathSummary, string language)
+    {
+        string path = DdhEventDb.FixedPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using SqliteConnection? conn = SqliteConnection.Open(path, out string openError)
+            ?? throw new InvalidOperationException(openError);
+        if (!conn.Exec(SettingsTableSql, out string schemaError))
+            throw new InvalidOperationException(schemaError);
+        if (!conn.Begin(out string beginError))
+            throw new InvalidOperationException(beginError);
+
+        try
+        {
+            if (!conn.Execute(
+                    "INSERT INTO app_settings(key,value) VALUES(?1,?2) " +
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                    new object[]
+                    {
+                        ShowInGameDeathSummaryKey,
+                        showInGameDeathSummary ? "1" : "0",
+                    },
+                    out string summaryError))
+                throw new InvalidOperationException(summaryError);
+            if (!conn.Execute(
+                    "INSERT INTO app_settings(key,value) VALUES(?1,?2) " +
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                    new object[] { UiLanguageKey, NormalizeLanguage(language) },
+                    out string languageError))
+                throw new InvalidOperationException(languageError);
+            if (!conn.Execute(
+                    "INSERT INTO app_settings(key,value) VALUES(?1,?2) " +
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                    new object[]
+                    {
+                        UiLanguageEnglishKey,
+                        NormalizeLanguage(language) == "EN" ? "1" : "0",
+                    },
+                    out string languageEnglishError))
+                throw new InvalidOperationException(languageEnglishError);
+            if (!conn.Execute(
+                    "INSERT INTO app_settings(key,value) VALUES(?1,?2) " +
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                    new object[]
+                    {
+                        UiLanguageIdKey,
+                        LanguageId(NormalizeLanguage(language)).ToString(),
+                    },
+                    out string languageIdError))
+                throw new InvalidOperationException(languageIdError);
+            if (!conn.Commit(out string commitError))
+                throw new InvalidOperationException(commitError);
+        }
+        catch
+        {
+            conn.Rollback();
+            throw;
+        }
+    }
+
+    public static void SaveShowInGameDeathSummary(bool enabled)
+    {
+        SaveUiSettings(enabled, LoadUiLanguage());
+    }
+
+    private static string NormalizeLanguage(string? language)
+    {
+        string value = (language ?? "").Trim().ToUpperInvariant();
+        return value switch
+        {
+            "EN" or "EN-US" => "EN",
+            "RU" => "RU",
+            "SE" or "SV" => "SE",
+            "DE" => "DE",
+            "VN" or "VI" => "VN",
+            "CN" or "ZH-CN" or "ZH" => "CN",
+            "KR" or "KO" => "KR",
+            "ES" => "ES",
+            "PT" => "PT",
+            _ => DefaultUiLanguage,
+        };
+    }
+
+    private static int LanguageId(string language)
+    {
+        return language switch
+        {
+            "EN" => 1,
+            "RU" => 2,
+            "SE" => 3,
+            "DE" => 4,
+            "VN" => 5,
+            "CN" => 0,
+            "KR" => 6,
+            "ES" => 7,
+            "PT" => 8,
+            _ => 0,
+        };
+    }
 
     public static Settings Load(string? path = null)
     {

@@ -154,6 +154,13 @@ export interface HistoryItem {
   unitCount: number
 }
 
+export type AppLanguage = 'EN' | 'RU' | 'SE' | 'DE' | 'VN' | 'CN' | 'KR' | 'ES' | 'PT'
+
+export interface AppSettings {
+  showInGameDeathSummary: boolean
+  language: AppLanguage
+}
+
 export interface BreakdownRow {
   source: string
   isAttack: string

@@ -138,6 +138,35 @@ static void DdhDbBuildPath(char* out, size_t cap)
     DdhSprintf(out, cap, "%s\\War3DeathSettlement\\ddh\\ddh-events.db", base);
 }
 
+static int DdhDbLoad(void);
+
+static int DdhDbReadAppSettingInt(const char* key, int defaultValue)
+{
+    if (!key || !key[0] || !DdhDbLoad()) return defaultValue;
+    char path[MAX_PATH] = { 0 };
+    DdhDbBuildPath(path, sizeof(path));
+
+    sqlite3* db = NULL;
+    if (g_sqlOpen(path, &db, 1 | 0x10000, NULL) != DDH_SQLITE_OK || !db)
+    {
+        if (db) g_sqlClose(db);
+        return defaultValue;
+    }
+
+    int value = defaultValue;
+    sqlite3_stmt* st = NULL;
+    if (g_sqlPrepare(db, "SELECT value FROM app_settings WHERE key=?1;",
+                     -1, &st, NULL) == DDH_SQLITE_OK && st)
+    {
+        g_sqlBindText(st, 1, key, -1, DDH_SQLITE_TRANSIENT);
+        if (g_sqlStep(st) == DDH_SQLITE_ROW)
+            value = g_sqlColumnInt(st, 0);
+    }
+    if (st) g_sqlFinalize(st);
+    g_sqlClose(db);
+    return value;
+}
+
 static int DdhDbLoad(void)
 {
     /* 静态链接：sqlite3.c 已编进 ddh.dll，不再 LoadLibrary("winsqlite3.dll")。 */
@@ -272,7 +301,15 @@ static int DdhDbOpen(void)
         "started_ms INTEGER NOT NULL,"
         "updated_ms INTEGER NOT NULL"
         ");"
-        "PRAGMA user_version=7;";
+        "CREATE TABLE IF NOT EXISTS app_settings("
+        "key TEXT PRIMARY KEY,"
+        "value TEXT NOT NULL"
+        ");"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ingame_death_summary','1');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language','CN');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_en','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_id','0');"
+        "PRAGMA user_version=8;";
 
     char* err = NULL;
     g_sqlExec(db, schema, NULL, NULL, &err);

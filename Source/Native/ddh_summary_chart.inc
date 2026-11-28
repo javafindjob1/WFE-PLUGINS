@@ -518,9 +518,14 @@ static int DdhSummaryChartBuild(uint32_t victim)
 
 static void DdhSummaryFormatAmount(char* out, size_t cap, float value)
 {
-    if (value >= 100000000.0f)
+    const int language = DdhSummaryLanguageId();
+    if (language != 0 && value >= 1000000000.0f)
+        DdhSprintf(out, cap, "%.2fB", (double)(value / 1000000000.0f));
+    else if (language != 0 && value >= 1000000.0f)
+        DdhSprintf(out, cap, "%.1fM", (double)(value / 1000000.0f));
+    else if (language == 0 && value >= 100000000.0f)
         DdhSprintf(out, cap, "%.2f亿", (double)(value / 100000000.0f));
-    else if (value >= 10000.0f)
+    else if (language == 0 && value >= 10000.0f)
         DdhSprintf(out, cap, "%.1f万", (double)(value / 10000.0f));
     else
         DdhSprintf(out, cap, "%.0f", (double)value);
@@ -534,9 +539,19 @@ static void DdhSummaryKillerText(char* out, size_t cap)
     const char* source = g_ddhSummaryChart.fatalName;
     if (!source[0] && g_ddhSummaryChart.fatalCode)
         source = DdhCodeText(g_ddhSummaryChart.fatalCode);
-    if (!source || !source[0]) source = "未知来源";
+    static const char* unknownSources[9] = {
+        "未知来源", "Unknown Source", "Неизвестный источник", "Okänd källa",
+        "Unbekannte Quelle", "Nguồn không rõ", "알 수 없는 출처",
+        "Fuente desconocida", "Fonte desconhecida"
+    };
+    static const char* killerLabels[9] = {
+        "击杀者", "Killer", "Убийца", "Baneman", "Killer",
+        "Sát nhân", "처치자", "Asesino", "Abatedor"
+    };
+    const int language = DdhSummaryLanguageId();
+    if (!source || !source[0]) source = unknownSources[language];
     DdhUtf8SafeCopy(name, sizeof(name), source, 30);
-    DdhSprintf(out, cap, "击杀者 · %s", name);
+    DdhSprintf(out, cap, "%s · %s", killerLabels[language], name);
 }
 
 static void DdhSummaryGameClockText(uint32_t gameSec, char* out, size_t cap)
@@ -627,7 +642,41 @@ static void DdhSummaryChartRenderCollapsed(void)
 
 static void DdhSummaryChartRender(void)
 {
-    static const char* typeNames[DDH_SUMMARY_CHART_TYPES] = { "物理", "法术", "纯粹", "移除" };
+    static const char* typeNames[9][DDH_SUMMARY_CHART_TYPES] = {
+        { "物理", "法术", "纯粹", "移除" },
+        { "Physical", "Magic", "Pure", "Removal" },
+        { "Физический", "Магия", "Чистый", "Удаление" },
+        { "Fysisk", "Magi", "Ren", "Borttagning" },
+        { "Physisch", "Magie", "Rein", "Entfernung" },
+        { "Vật lý", "Phép", "Thuần", "Loại bỏ" },
+        { "물리", "마법", "순수", "제거" },
+        { "Físico", "Magia", "Puro", "Eliminación" },
+        { "Físico", "Magia", "Puro", "Remoção" },
+    };
+    static const char* titles[9] = {
+        "阵亡总结", "Death Summary", "Сводка смерти",
+        "Dödssammanfattning", "Todesübersicht", "Tổng kết tử vong",
+        "사망 요약", "Resumen de muerte", "Resumo de morte"
+    };
+    static const char* damageTypeLabels[9] = {
+        "伤害类型", "Damage Type", "Тип урона", "Skadetyp",
+        "Schadensart", "Loại sát thương", "피해 유형",
+        "Tipo de daño", "Tipo de dano"
+    };
+    static const char* heroDamageLabels[9] = {
+        "英雄伤害", "Hero Damage", "Урон герою", "Hjälteskada",
+        "Heldenschaden", "Sát thương anh hùng", "영웅 피해",
+        "Daño al héroe", "Dano ao herói"
+    };
+    static const char* totalDamageLabels[9] = {
+        "总伤害", "Total Damage", "Общий урон", "Total skada",
+        "Gesamtschaden", "Tổng sát thương", "총 피해",
+        "Daño total", "Dano total"
+    };
+    static const char* otherLabels[9] = {
+        "其他", "Other", "Другое", "Övriga", "Sonstige",
+        "Khác", "기타", "Otros", "Outros"
+    };
     static const uint32_t typeColors[DDH_SUMMARY_CHART_TYPES] = {
         0xFFFF7070u, 0xFF70B0FFu, 0xFFFFFFFFu, 0xFFC080FFu
     };
@@ -706,7 +755,9 @@ static void DdhSummaryChartRender(void)
 
     DdhSummaryIcon(10, g_ddhSummaryChart.fatalCode,
         g_ddhSummaryX + 0.005f, g_ddhSummaryY + 0.001f, 0.026f, 0.032f);
-    DdhSummaryText(0, "阵亡总结", g_ddhSummaryX + 0.035f, g_ddhSummaryY,
+    const int language = DdhSummaryLanguageId();
+    DdhSummaryText(0, titles[language],
+                   g_ddhSummaryX + 0.035f, g_ddhSummaryY,
                    g_ddhSummaryFont * 1.02f, 0xFFF0E0C0u);
     DdhSummaryText(1, killer, g_ddhSummaryX + 0.035f,
                    g_ddhSummaryY - 0.017f, g_ddhSummaryFont * 0.52f,
@@ -719,10 +770,12 @@ static void DdhSummaryChartRender(void)
                    g_ddhSummaryY - 0.003f,
                    g_ddhSummaryFont * 0.85f, 0xFFFFD080u);
 
-    DdhSummaryText(5, "伤害类型", g_ddhSummaryX + 0.008f,
+    DdhSummaryText(5, damageTypeLabels[language],
+                   g_ddhSummaryX + 0.008f,
                    g_ddhSummaryY - 0.037f, g_ddhSummaryFont * 0.78f,
                    0xFFE8E8E8u);
-    DdhSummaryText(6, "英雄伤害", g_ddhSummaryX + 0.196f,
+    DdhSummaryText(6, heroDamageLabels[language],
+                   g_ddhSummaryX + 0.196f,
                    g_ddhSummaryY - 0.037f, g_ddhSummaryFont * 0.78f,
                    0xFFE8E8E8u);
 
@@ -744,7 +797,9 @@ static void DdhSummaryChartRender(void)
                              g_ddhSummaryX + 0.060f, rowY + 0.001f,
                              g_ddhSummaryX + 0.060f + width, rowY - 0.010f);
         }
-        DdhSummaryText(14 + t, typeNames[t], g_ddhSummaryX + 0.064f, rowY + 0.0008f,
+        DdhSummaryText(14 + t,
+                       typeNames[language][t],
+                       g_ddhSummaryX + 0.064f, rowY + 0.0008f,
                        g_ddhSummaryFont * 0.66f, typeColors[t]);
     }
 
@@ -753,7 +808,8 @@ static void DdhSummaryChartRender(void)
         DdhSummaryFormatAmount(buffer, sizeof(buffer), grand);
         DdhSummaryTextRightTo(2, buffer, g_ddhSummaryX + 0.060f, totalY,
                               g_ddhSummaryFont * 0.66f, 0xFFF0D080u);
-        DdhSummaryText(7, "总伤害", g_ddhSummaryX + 0.064f, totalY,
+        DdhSummaryText(7, totalDamageLabels[language],
+                       g_ddhSummaryX + 0.064f, totalY,
                        g_ddhSummaryFont * 0.66f, 0xFFF0E0C0u);
     }
 
@@ -809,7 +865,8 @@ static void DdhSummaryChartRender(void)
             for (int t = 0; t < DDH_SUMMARY_CHART_TYPES; ++t)
                 otherType[t] += sourceType[source][t];
         }
-        DdhSummaryText(26, "其他", g_ddhSummaryX + 0.193f, rowY + 0.0008f,
+        DdhSummaryText(26, otherLabels[language],
+                       g_ddhSummaryX + 0.193f, rowY + 0.0008f,
                        g_ddhSummaryFont * 0.58f, 0xFFB8B8B8u);
         DdhSummaryFormatAmount(buffer, sizeof(buffer), otherTotal);
         DdhSummaryTextRightTo(27, buffer, g_ddhSummaryX + 0.242f,
@@ -858,8 +915,12 @@ static void DdhSummaryChartRender(void)
         }
         DdhSummaryFormatAmount(buffer, sizeof(buffer), amount);
         if (amount > 0.01f)
-            DdhSummaryText(40 + i, buffer, x0 - 0.002f, base + height + 0.006f,
-                           g_ddhSummaryFont * 0.52f, 0xFFFFD080u);
+        {
+            const float labelHeight = g_ddhSummaryFont * 0.52f;
+            DdhSummaryText(40 + i, buffer, x0 - 0.002f,
+                           base + height + labelHeight + 0.004f,
+                           labelHeight, 0xFFFFD080u);
+        }
         const uint32_t secondsAgo =
             (uint32_t)(DDH_SUMMARY_CHART_SECONDS - 1 - i);
         const uint32_t labelSec = g_ddhSummaryChart.endGameSec > secondsAgo
@@ -869,6 +930,8 @@ static void DdhSummaryChartRender(void)
                        g_ddhSummaryFont * 0.62f, 0xFFB0B0B0u);
     }
 }
+
+static void DdhSummaryChartHide(void);
 
 static bool DdhSummaryChartShow(uint32_t victim)
 {
@@ -888,6 +951,11 @@ static bool DdhSummaryChartShow(uint32_t victim)
 
 static bool DdhSummaryChartClick(int px, int py)
 {
+    if (!DdhSummaryDisplayEnabled())
+    {
+        DdhSummaryChartHide();
+        return false;
+    }
     if (!InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0)) return false;
     RECT rc = { 0 };
     if (!g_gameWnd || !GetClientRect(g_gameWnd, &rc)) return false;
@@ -915,10 +983,13 @@ static bool DdhSummaryChartClick(int px, int py)
     return true;
 }
 
-static void DdhSummaryChartHide(void);
-
 static bool DdhSummaryChartToggleVisible(void)
 {
+    if (!DdhSummaryDisplayEnabled())
+    {
+        DdhSummaryChartHide();
+        return false;
+    }
     if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0))
     {
         DdhSummaryChartHide();
@@ -948,6 +1019,11 @@ static void DdhSummaryChartHide(void)
 
 static void DdhSummaryChartTick(void)
 {
+    if (!DdhSummaryDisplayEnabled())
+    {
+        DdhSummaryChartHide();
+        return;
+    }
     const LONG hideAt = InterlockedCompareExchange(&g_ddhSummaryHideAt, 0, 0);
     if (hideAt && (LONG)GetTickCount() >= hideAt)
         DdhSummaryChartHide();

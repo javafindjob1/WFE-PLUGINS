@@ -13,6 +13,8 @@ internal sealed class DesktopRuntime : IDisposable
 {
     private readonly Settings _settings = Settings.Load();
     private bool _autoAttach = true;
+    private bool _showInGameDeathSummary = Settings.LoadShowInGameDeathSummary();
+    private string _uiLanguage = Settings.LoadUiLanguage();
 
     public DesktopRuntime()
     {
@@ -25,14 +27,24 @@ internal sealed class DesktopRuntime : IDisposable
         set => _autoAttach = value;
     }
 
-    public (bool Ok, string Message) AttachGame()
+    public bool ShowInGameDeathSummary => _showInGameDeathSummary;
+    public string UiLanguage => _uiLanguage;
+
+    public void SaveUiSettings(bool showInGameDeathSummary, string language)
     {
-        if (!File.Exists(DdhEventDb.FixedPath))
-            return (false, "尚未找到 WFE 写入的 SQLite 数据库");
-        SettlementSnapshot snapshot = SnapshotReader.Read(DdhEventDb.FixedPath, 0, "");
-        return snapshot.SessionId.Length > 0
-            ? (true, "已连接 WFE SQLite 数据")
-            : (false, "SQLite 中还没有可用会话");
+        Settings.SaveUiSettings(showInGameDeathSummary, language);
+        _showInGameDeathSummary = showInGameDeathSummary;
+        _uiLanguage = (language ?? "").Trim().ToUpperInvariant() switch
+        {
+            "ZH-CN" or "ZH" => "CN",
+            "EN-US" => "EN",
+            "SV" => "SE",
+            "VI" => "VN",
+            "KO" => "KR",
+            var value when value is "EN" or "RU" or "SE" or "DE" or "VN" or "CN" or "KR" or "ES" or "PT"
+                => value,
+            _ => Settings.DefaultUiLanguage,
+        };
     }
 
     public SettlementSnapshot BuildLiveSnapshot()

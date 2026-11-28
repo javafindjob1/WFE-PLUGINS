@@ -6,7 +6,7 @@
 
 ## 职责划分
 
-- Vue：死亡结算、伤害事件、战场单位、搜索、分页、历史抽屉、连接状态与桌面工具栏。
+- Vue：死亡结算、伤害事件、战场单位、搜索、分页、历史抽屉与桌面工具栏。
 - C#：读取 ddh 写入的 SQLite，不扫描游戏内存、不打开共享内存、不注入游戏。
 - WebView2：承载内嵌的 Vue 静态资源，并通过 `postMessage` 与 C# 双向通信。
 
@@ -26,20 +26,17 @@ cd <DeathSettlement>
 
 ## 桌面命令
 
-Vue 发送：
-
-```json
-{ "type": "dss-command", "action": "find-game" }
-```
-
 当前支持：
 
-- `find-game`
 - `history-list`
 - `history-load`
 - `resume-live`
 - `open-logs`
-- `open-settings`
+- `settings-get`
+- `settings-save`
+
+设置命令同时保存游戏内阵亡总结开关和界面语言；语言支持 `EN`、`RU`、`SE`、
+`DE`、`VN`、`CN`、`KR`、`ES`、`PT`。
 
 Vue 静态资源嵌入 exe，不依赖同目录网页文件。WebView2 Runtime 仍需系统已安装。
 

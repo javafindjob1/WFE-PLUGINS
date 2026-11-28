@@ -1,24 +1,29 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import DeathPanel from './components/DeathPanel.vue'
 import EventsPanel from './components/EventsPanel.vue'
 import UnitsPanel from './components/UnitsPanel.vue'
+import {
+  currentLanguage,
+  localizeServerText,
+  setLanguage,
+  t,
+} from './i18n'
 import { useSnapshot } from './useSnapshot'
-import type { EventUnitFilter } from './types'
+import type { AppLanguage, EventUnitFilter } from './types'
 
 type TabId = 'deaths' | 'events' | 'units'
 
-const tabs: Array<{ id: TabId; label: string; hint: string }> = [
-  { id: 'deaths', label: '死亡结算', hint: 'SETTLEMENT' },
-  { id: 'events', label: '伤害事件', hint: 'EVENTS' },
-  { id: 'units', label: '战场单位', hint: 'UNITS' },
-]
+const tabs = computed<Array<{ id: TabId; label: string; hint: string }>>(() => [
+  { id: 'deaths', label: t('tabs.deaths'), hint: 'SETTLEMENT' },
+  { id: 'events', label: t('tabs.events'), hint: 'EVENTS' },
+  { id: 'units', label: t('tabs.units'), hint: 'UNITS' },
+])
 
 const {
   snapshot,
   historyItems,
   historyError,
-  busy,
   settlementPage,
   settlementPageLoading,
   settlementPageError,
@@ -36,24 +41,62 @@ const {
   loadHistory,
   resumeLive,
   windowMaximized,
+  settings,
+  settingsLoading,
+  settingsSaving,
+  settingsSaved,
+  settingsError,
+  requestSettings,
+  saveSettings,
 } = useSnapshot()
 const activeTab = ref<TabId>('deaths')
 const query = ref('')
 const victimFilter = ref<EventUnitFilter | null>(null)
 const sourceFilter = ref<EventUnitFilter | null>(null)
 const historyOpen = ref(false)
+const settingsOpen = ref(false)
+const settingsDraftShowInGameDeathSummary = ref(true)
+const settingsDraftLanguage = ref<AppLanguage>('CN')
 
 const desktop = computed(() => snapshot.value.desktop)
-const connectionText = computed(() => {
-  if (!desktop.value) return ''
-  if (desktop.value.ready) return `已连接 PID ${desktop.value.pid}`
-  if (desktop.value.connected) return `等待进入地图 · PID ${desktop.value.pid}`
-  return '等待魔兽进程'
+const statusText = computed(() =>
+  localizeServerText(desktop.value?.status || snapshot.value.message),
+)
+const sourceLabelText = computed(() =>
+  localizeServerText(desktop.value?.sourceLabel || ''),
+)
+
+watch(settings, value => {
+  if (!value) return
+  settingsDraftShowInGameDeathSummary.value = value.showInGameDeathSummary
+  settingsDraftLanguage.value = value.language
+  setLanguage(value.language)
+})
+
+watch(settingsSaved, saved => {
+  if (!saved) return
+  settingsOpen.value = false
+  settingsSaved.value = false
 })
 
 function openHistory() {
   historyOpen.value = true
   requestHistory()
+}
+
+function openSettings() {
+  settingsOpen.value = true
+  settingsDraftShowInGameDeathSummary.value = settings.value?.showInGameDeathSummary ?? true
+  settingsDraftLanguage.value = settings.value?.language ?? currentLanguage.value
+  requestSettings()
+}
+
+function closeSettings() {
+  if (!settingsSaving.value) settingsOpen.value = false
+}
+
+function applySettings() {
+  saveSettings(settingsDraftShowInGameDeathSummary.value, settingsDraftLanguage.value)
 }
 
 function selectHistory(sessionId: string) {
@@ -108,40 +151,40 @@ function loadSettlementPage(request: {
       <div class="brand">
         <span class="brand-mark">D</span>
         <div>
-          <strong>魔兽死亡结算</strong>
-          <small>WAR3 DEATH SETTLEMENT · v{{ desktop.appVersion }}</small>
+          <strong>{{ t('app.title') }}</strong>
+          <small>{{ t('app.subtitle', { version: desktop.appVersion }) }}</small>
         </div>
       </div>
 
       <div class="desktop-actions">
-        <span class="connection-pill" :class="{ online: desktop.connected, ready: desktop.ready }">
-          <i />
-          {{ connectionText }}
-        </span>
-        <button type="button" :disabled="busy" @click="command('find-game')">查找游戏</button>
-        <button type="button" @click="openHistory">历史</button>
+        <button type="button" @click="openHistory">{{ t('actions.history') }}</button>
         <button
           v-if="desktop.mode === 'history'"
           type="button"
           class="accent"
           @click="backToLive"
         >
-          回到实时
+          {{ t('actions.backLive') }}
         </button>
-        <button type="button" @click="command('open-logs')">日志</button>
-        <button type="button" @click="command('open-settings')">设置</button>
+        <button type="button" @click="command('open-logs')">{{ t('actions.logs') }}</button>
+        <button type="button" @click="openSettings">{{ t('actions.settings') }}</button>
       </div>
 
       <div class="window-controls">
-        <button type="button" aria-label="最小化" title="最小化" @click="sendNativeTitle('minimize')">
+        <button
+          type="button"
+          :aria-label="t('window.minimize')"
+          :title="t('window.minimize')"
+          @click="sendNativeTitle('minimize')"
+        >
           <svg aria-hidden="true" viewBox="0 0 10 10">
             <path d="M1 5.5h8" />
           </svg>
         </button>
         <button
           type="button"
-          :aria-label="windowMaximized ? '还原' : '最大化'"
-          :title="windowMaximized ? '还原' : '最大化'"
+          :aria-label="t(windowMaximized ? 'window.restore' : 'window.maximize')"
+          :title="t(windowMaximized ? 'window.restore' : 'window.maximize')"
           @click="sendNativeTitle('toggle-maximize')"
         >
           <svg v-if="windowMaximized" aria-hidden="true" viewBox="0 0 10 10">
@@ -155,8 +198,8 @@ function loadSettlementPage(request: {
         <button
           type="button"
           class="close"
-          aria-label="关闭"
-          title="关闭"
+          :aria-label="t('window.close')"
+          :title="t('window.close')"
           @click="sendNativeTitle('close')"
         >
           <svg aria-hidden="true" viewBox="0 0 10 10">
@@ -167,7 +210,7 @@ function loadSettlementPage(request: {
     </header>
 
     <section class="controlbar">
-      <nav class="tabs" aria-label="结算内容">
+      <nav class="tabs" :aria-label="t('tabs.aria')">
         <button
           v-for="tab in tabs"
           :key="tab.id"
@@ -180,9 +223,14 @@ function loadSettlementPage(request: {
       </nav>
 
       <label v-if="desktop" class="search-box">
-        <span>筛选</span>
-        <input v-model="query" type="text" inputmode="search" placeholder="单位、类型码、来源或地址" />
-        <button v-if="query" aria-label="清空筛选" @click="query = ''">×</button>
+        <span>{{ t('search.label') }}</span>
+        <input
+          v-model="query"
+          type="text"
+          inputmode="search"
+          :placeholder="t('search.placeholder')"
+        />
+        <button v-if="query" :aria-label="t('search.clear')" @click="query = ''">×</button>
       </label>
     </section>
 
@@ -225,23 +273,27 @@ function loadSettlementPage(request: {
 
     <footer v-if="desktop" class="desktop-status">
       <span class="status-dot" :class="{ online: desktop.connected }" />
-      <span>{{ desktop.status || snapshot.message }}</span>
+      <span>{{ statusText }}</span>
       <span class="status-separator" />
-      <span>{{ desktop.sourceLabel }}</span>
-      <span v-if="desktop.sessionId" class="mono">会话 {{ desktop.sessionId }}</span>
+      <span>{{ sourceLabelText }}</span>
+      <span v-if="desktop.sessionId" class="mono">
+        {{ t('footer.session', { sessionId: desktop.sessionId }) }}
+      </span>
       <span v-if="desktop.selfIntegrity" class="status-right">
-        本程序 {{ desktop.selfIntegrity }}
-        <template v-if="desktop.gameIntegrity"> / 游戏 {{ desktop.gameIntegrity }}</template>
+        {{ t('footer.app', { level: desktop.selfIntegrity }) }}
+        <template v-if="desktop.gameIntegrity">
+          / {{ t('footer.game', { level: desktop.gameIntegrity }) }}
+        </template>
       </span>
     </footer>
 
     <aside v-if="historyOpen" class="history-drawer">
       <div class="drawer-heading">
         <div>
-          <span class="eyebrow">MATCH HISTORY</span>
-          <h2>对局历史</h2>
+          <span class="eyebrow">{{ t('history.eyebrow') }}</span>
+          <h2>{{ t('history.title') }}</h2>
         </div>
-        <button aria-label="关闭历史" @click="historyOpen = false">×</button>
+        <button :aria-label="t('history.close')" @click="historyOpen = false">×</button>
       </div>
       <p v-if="historyError" class="drawer-error">{{ historyError }}</p>
       <div class="history-list">
@@ -251,23 +303,109 @@ function loadSettlementPage(request: {
           class="history-item"
           @click="selectHistory(item.sessionId)"
         >
-          <span class="history-map">{{ item.mapName || '未命名地图' }}</span>
+          <span class="history-map">{{ item.mapName || t('history.unnamedMap') }}</span>
           <span class="history-session mono">{{ item.sessionId }}</span>
           <span class="history-metrics">
-            结算 {{ item.settlementCount }} · 事件 {{ item.eventCount }} · 单位 {{ item.unitCount }}
+            {{
+              t('history.metrics', {
+                settlements: item.settlementCount,
+                events: item.eventCount,
+                units: item.unitCount,
+              })
+            }}
           </span>
           <span class="history-damage">{{ item.totalDamage.toFixed(0) }}</span>
         </button>
         <div v-if="historyItems.length === 0" class="history-empty">
-          当前数据库还没有可查看的对局。
+          {{ t('history.empty') }}
         </div>
       </div>
     </aside>
     <button
       v-if="historyOpen"
       class="drawer-backdrop"
-      aria-label="关闭历史"
+      :aria-label="t('history.close')"
       @click="historyOpen = false"
     />
+
+    <button
+      v-if="settingsOpen"
+      class="settings-backdrop"
+      :aria-label="t('settings.close')"
+      @click="closeSettings"
+    />
+    <section
+      v-if="settingsOpen"
+      class="settings-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-title"
+    >
+      <header class="settings-heading">
+        <div>
+          <span class="eyebrow">{{ t('settings.eyebrow') }}</span>
+          <h2 id="settings-title">{{ t('settings.title') }}</h2>
+        </div>
+        <button
+          :aria-label="t('settings.close')"
+          :disabled="settingsSaving"
+          @click="closeSettings"
+        >
+          ×
+        </button>
+      </header>
+
+      <div class="settings-body">
+        <label class="settings-select-row">
+          <span class="settings-copy">
+            <strong>{{ t('settings.language') }}</strong>
+          </span>
+          <select
+            v-model="settingsDraftLanguage"
+            :disabled="settingsLoading || settingsSaving"
+          >
+            <option value="EN">English</option>
+            <option value="RU">Русский</option>
+            <option value="SE">Svenska</option>
+            <option value="DE">Deutsch</option>
+            <option value="VN">Tiếng Việt</option>
+            <option value="CN">简体中文</option>
+            <option value="KR">한국어</option>
+            <option value="ES">Español</option>
+            <option value="PT">Português</option>
+          </select>
+        </label>
+
+        <label class="settings-toggle-row">
+          <span class="settings-copy">
+            <strong>{{ t('settings.showSummary') }}</strong>
+            <small>{{ t('settings.showSummaryDescription') }}</small>
+          </span>
+          <input
+            v-model="settingsDraftShowInGameDeathSummary"
+            type="checkbox"
+            :disabled="settingsLoading || settingsSaving"
+          />
+          <span class="settings-switch" aria-hidden="true"><i /></span>
+        </label>
+
+        <p v-if="settingsLoading" class="settings-feedback">{{ t('settings.loading') }}</p>
+        <p v-if="settingsError" class="settings-feedback error">{{ settingsError }}</p>
+      </div>
+
+      <footer class="settings-actions">
+        <button type="button" :disabled="settingsSaving" @click="closeSettings">
+          {{ t('settings.cancel') }}
+        </button>
+        <button
+          type="button"
+          class="primary"
+          :disabled="settingsLoading || settingsSaving"
+          @click="applySettings"
+        >
+          {{ t(settingsSaving ? 'settings.saving' : 'settings.save') }}
+        </button>
+      </footer>
+    </section>
   </main>
 </template>

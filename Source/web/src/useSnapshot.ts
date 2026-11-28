@@ -1,6 +1,9 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { emptySnapshot } from './format'
+import { t } from './i18n'
 import type {
+  AppLanguage,
+  AppSettings,
   EventPage,
   EventUnitFilter,
   HistoryItem,
@@ -68,6 +71,11 @@ export function useSnapshot() {
   const settlementDetailLoading = ref(false)
   const settlementDetailError = ref('')
   const windowMaximized = ref(false)
+  const settings = ref<AppSettings | null>(null)
+  const settingsLoading = ref(false)
+  const settingsSaving = ref(false)
+  const settingsSaved = ref(false)
+  const settingsError = ref('')
 
   let nextSettlementRequestId = 0
   let nextEventRequestId = 0
@@ -85,11 +93,21 @@ export function useSnapshot() {
       error?: string
       busy?: boolean
       maximized?: boolean
+      saved?: boolean
+      settings?: AppSettings
     } | null
     if (!value) return
 
     if (value.type === 'window-state') {
       windowMaximized.value = Boolean(value.maximized)
+      return
+    }
+    if (value.type === 'settings-state') {
+      settings.value = value.settings ?? null
+      settingsError.value = value.error ?? ''
+      settingsLoading.value = false
+      settingsSaving.value = false
+      settingsSaved.value = Boolean(value.saved)
       return
     }
     if (value.type === 'history-list') {
@@ -137,7 +155,7 @@ export function useSnapshot() {
       import('./demo').then(({ demoSnapshot }) => {
         snapshot.value = demoSnapshot
         connected.value = true
-        lastMessageAt.value = '预览模式'
+        lastMessageAt.value = t('preview.mode')
         settlementPage.value = {
           ...emptySettlementPage,
           sessionId: demoSnapshot.sessionId,
@@ -209,6 +227,19 @@ export function useSnapshot() {
   const requestHistory = () => command('history-list')
   const loadHistory = (sessionId: string) => command('history-load', { sessionId })
   const resumeLive = () => command('resume-live')
+  const requestSettings = () => {
+    settingsLoading.value = true
+    settingsSaving.value = false
+    settingsSaved.value = false
+    settingsError.value = ''
+    post({ type: 'dss-command', action: 'settings-get' })
+  }
+  const saveSettings = (showInGameDeathSummary: boolean, language: AppLanguage) => {
+    settingsSaving.value = true
+    settingsSaved.value = false
+    settingsError.value = ''
+    post({ type: 'dss-command', action: 'settings-save', showInGameDeathSummary, language })
+  }
 
   return {
     snapshot,
@@ -234,5 +265,12 @@ export function useSnapshot() {
     loadHistory,
     resumeLive,
     windowMaximized,
+    settings,
+    settingsLoading,
+    settingsSaving,
+    settingsSaved,
+    settingsError,
+    requestSettings,
+    saveSettings,
   }
 }

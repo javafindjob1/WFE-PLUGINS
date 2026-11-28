@@ -7,6 +7,7 @@ import {
   formatFixed,
   playerText,
 } from '../format'
+import { t } from '../i18n'
 import type { EventPage, EventUnitFilter } from '../types'
 
 const props = defineProps<{
@@ -168,38 +169,38 @@ onBeforeUnmount(() => {
           <table class="data-table events-table">
           <thead>
             <tr>
-              <th>时间</th>
+              <th>{{ t('columns.time') }}</th>
               <th class="table-filter-head resizable-head">
-                <span>触发单位</span>
+                <span>{{ t('columns.victim') }}</span>
                 <span v-if="victimFilter" class="column-filter">
                   <span :title="victimFilter.label">{{ victimFilter.label }}</span>
-                  <button aria-label="关闭触发单位筛选" @click="clearUnitFilter('victim')">×</button>
+                  <button :aria-label="t('common.closeVictimFilter')" @click="clearUnitFilter('victim')">×</button>
                 </span>
               </th>
               <th class="table-filter-head">
-                <span>伤害来源</span>
+                <span>{{ t('columns.source') }}</span>
                 <span v-if="sourceFilter" class="column-filter">
                   <span :title="sourceFilter.label">{{ sourceFilter.label }}</span>
-                  <button aria-label="关闭伤害来源筛选" @click="clearUnitFilter('source')">×</button>
+                  <button :aria-label="t('common.closeSourceFilter')" @click="clearUnitFilter('source')">×</button>
                 </span>
-                <span class="column-resizer" title="拖动调整伤害来源列宽"
+                <span class="column-resizer" :title="t('common.resizeSource')"
                       @pointerdown="startColumnResize(3, $event)" />
               </th>
-              <th title="攻击 / 远程 / 攻击类型 / 伤害类型">攻击 / 远程 / 攻击类型 / 伤害类型</th>
-              <th class="depth-column">层</th>
-              <th>原始伤害</th>
-              <th>引擎伤害</th>
-              <th>地图伤害</th>
-              <th>净掉血</th>
-              <th>倍数</th>
-              <th class="resizable-head" title="拖动右边缘调整列宽">
-                本层前血→后血
+              <th :title="t('columns.attackComposition')">{{ t('columns.attackComposition') }}</th>
+              <th class="depth-column">{{ t('columns.depth') }}</th>
+              <th>{{ t('columns.rawDamage') }}</th>
+              <th>{{ t('columns.engineDamage') }}</th>
+              <th>{{ t('columns.mapDamage') }}</th>
+              <th>{{ t('columns.netDamage') }}</th>
+              <th>{{ t('columns.multiplier') }}</th>
+              <th class="resizable-head" :title="t('common.resizeColumn')">
+                {{ t('columns.healthTransition') }}
                 <span class="column-resizer" @pointerdown="startColumnResize(11, $event)" />
               </th>
-              <th>实例ID</th>
-              <th>触发玩家</th>
-              <th>实例ID</th>
-              <th>来源玩家</th>
+              <th>{{ t('columns.instanceId') }}</th>
+              <th>{{ t('columns.victimPlayer') }}</th>
+              <th>{{ t('columns.instanceId') }}</th>
+              <th>{{ t('columns.sourcePlayer') }}</th>
             </tr>
           </thead>
           <colgroup>
@@ -214,7 +215,7 @@ onBeforeUnmount(() => {
             >
               <td class="mono muted">{{ row.time }}</td>
               <td class="name-cell">
-                <button type="button" class="unit-filter-link" title="点击按该单位筛选"
+                <button type="button" class="unit-filter-link" :title="t('common.filterByUnit')"
                         @click.stop="filterByUnit('victim', {
                           typeCode: row.victimCode,
                           illusion: row.victimIllusion,
@@ -224,7 +225,7 @@ onBeforeUnmount(() => {
                 </button>
               </td>
               <td class="name-cell">
-                <button type="button" class="unit-filter-link" title="点击按该单位筛选"
+                <button type="button" class="unit-filter-link" :title="t('common.filterByUnit')"
                         @click.stop="filterByUnit('source', {
                           typeCode: row.sourceCode,
                           illusion: row.sourceIllusion,
@@ -254,20 +255,24 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="rows.length === 0" class="table-empty-overlay">
           <div class="table-empty-message">
-            <strong>{{ loading ? '正在读取事件…' : '暂无伤害事件' }}</strong>
-            <span>{{ error || '进入地图并发生战斗后，WebHost 会按当前页从 SQLite 读取事件。' }}</span>
+            <strong>{{ t(loading ? 'events.loading' : 'events.empty') }}</strong>
+            <span>{{ error || t('events.emptyDescription') }}</span>
           </div>
         </div>
       </div>
 
       <footer class="table-footer">
         <span>
-          {{ loading ? '正在刷新当前页…' : `共 ${eventPage.total} 条 · 每页最多 ${pageSize} 条` }}
+          {{
+            loading
+              ? t('deaths.refreshing')
+              : t('paging.summary', { total: eventPage.total, pageSize })
+          }}
         </span>
         <div class="pager">
-          <button :disabled="page <= 0" @click="changePage(-1)">上一页</button>
+          <button :disabled="page <= 0" @click="changePage(-1)">{{ t('paging.previous') }}</button>
           <span>{{ page + 1 }} / {{ pageCount }}</span>
-          <button :disabled="page >= pageCount - 1" @click="changePage(1)">下一页</button>
+          <button :disabled="page >= pageCount - 1" @click="changePage(1)">{{ t('paging.next') }}</button>
         </div>
       </footer>
     </div>

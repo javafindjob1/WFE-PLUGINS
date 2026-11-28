@@ -28,7 +28,7 @@ internal sealed class DesktopWindow : Form
 
     public DesktopWindow()
     {
-        Text = "魔兽死亡结算 Vue Desktop";
+        UpdateWindowTitle();
         Width = 1360;
         Height = 860;
         FormBorderStyle = FormBorderStyle.None;
@@ -46,6 +46,22 @@ internal sealed class DesktopWindow : Form
         };
         Resize += (_, _) => PostWindowState();
         _timer.Tick += (_, _) => QueueSnapshot();
+    }
+
+    private void UpdateWindowTitle()
+    {
+        Text = _runtime.UiLanguage switch
+        {
+            "RU" => "Сводка смертей War3",
+            "SE" => "War3 Dödssammanfattning",
+            "DE" => "War3 Todesübersicht",
+            "VN" => "Tổng kết tử vong War3",
+            "KR" => "워크래프트 사망 요약",
+            "ES" => "Resumen de muertes de War3",
+            "PT" => "Resumo de mortes de War3",
+            "EN" => "War3 Death Settlement",
+            _ => "魔兽死亡结算 Vue Desktop",
+        };
     }
 
     protected override CreateParams CreateParams
@@ -189,6 +205,7 @@ internal sealed class DesktopWindow : Form
             {
                 QueueSnapshot();
                 PostWindowState();
+                PostSettingsState(saved: false);
                 return;
             }
             if (type == "dss-titlebar")
@@ -205,6 +222,11 @@ internal sealed class DesktopWindow : Form
             if (action is "settlement-page" or "event-page" or "settlement-detail")
             {
                 RunDataCommand(root, action);
+                return;
+            }
+            if (action is "settings-get" or "settings-save")
+            {
+                RunSettingsCommand(root, action);
                 return;
             }
             string sessionId = root.TryGetProperty("sessionId", out JsonElement sessionElement)
@@ -274,25 +296,11 @@ internal sealed class DesktopWindow : Form
     {
         switch (action)
         {
-            case "find-game":
-                Task.Run(() =>
-                {
-                    var result = _runtime.AttachGame();
-                    PostCommandResult(result.Ok, result.Message);
-                    if (result.Ok) QueueSnapshot();
-                });
-                break;
-
             case "open-logs":
                 OpenPath(Path.GetDirectoryName(Log.Path) ?? Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "War3DeathSettlement",
                     "logs"));
-                PostCommandResult(true, "");
-                break;
-
-            case "open-settings":
-                OpenSettings();
                 PostCommandResult(true, "");
                 break;
 
@@ -357,6 +365,41 @@ internal sealed class DesktopWindow : Form
                 PostCommandResult(false, "未知命令：" + action);
                 break;
         }
+    }
+
+    private void RunSettingsCommand(JsonElement root, string action)
+    {
+        try
+        {
+            if (action == "settings-save")
+            {
+                _runtime.SaveUiSettings(
+                    JsonBool(root, "showInGameDeathSummary", fallback: true),
+                    JsonString(root, "language"));
+                UpdateWindowTitle();
+            }
+            PostSettingsState(saved: action == "settings-save");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("保存设置失败：" + ex);
+            PostSettingsState(saved: false, error: "保存设置失败：" + ex.Message);
+        }
+    }
+
+    private void PostSettingsState(bool saved, string error = "")
+    {
+        PostMessage(new
+        {
+            type = "settings-state",
+            saved,
+            error,
+            settings = new
+            {
+                showInGameDeathSummary = _runtime.ShowInGameDeathSummary,
+                language = _runtime.UiLanguage,
+            },
+        });
     }
 
     private void RunDataCommand(JsonElement root, string action)
@@ -486,30 +529,6 @@ internal sealed class DesktopWindow : Form
         return value.ValueKind == JsonValueKind.Number &&
                value.TryGetInt64(out long number) &&
                number != 0;
-    }
-
-    private void OpenSettings()
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo(
-                "notepad.exe",
-                QuoteArgument(Settings.DefaultPath))
-            {
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("打开设置失败：" + ex.Message);
-        }
-    }
-
-    private static string QuoteArgument(string value)
-    {
-        if (value.Length == 0) return "\"\"";
-        if (value.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return value;
-        return "\"" + value.Replace("\"", "\\\"") + "\"";
     }
 
     private void OpenPath(string path)

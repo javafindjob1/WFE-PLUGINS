@@ -6,6 +6,7 @@ import {
   playerText,
   unitLabel,
 } from '../format'
+import { t } from '../i18n'
 import type {
   EventUnitFilter,
   SettlementDetail,
@@ -148,26 +149,26 @@ onBeforeUnmount(() => {
           <table class="data-table settlement-table">
           <thead>
             <tr>
-              <th>时间</th>
+              <th>{{ t('columns.time') }}</th>
               <th class="table-filter-head">
-                <span>触发单位</span>
+                <span>{{ t('columns.victim') }}</span>
                 <span v-if="victimFilter" class="column-filter">
                   <span :title="victimFilter.label">{{ victimFilter.label }}</span>
-                  <button aria-label="关闭触发单位筛选" @click="clearVictimFilter">×</button>
+                  <button :aria-label="t('common.closeVictimFilter')" @click="clearVictimFilter">×</button>
                 </span>
               </th>
-              <th>类型码</th>
-              <th>实例ID</th>
-              <th>玩家</th>
-              <th>结局</th>
-              <th>实例</th>
-              <th>受击</th>
-              <th>总伤害</th>
-              <th>最大单次</th>
-              <th>最惨1秒</th>
-              <th>秒伤</th>
-              <th>存活s</th>
-              <th>战斗s</th>
+              <th>{{ t('columns.typeCode') }}</th>
+              <th>{{ t('columns.instanceId') }}</th>
+              <th>{{ t('columns.player') }}</th>
+              <th>{{ t('columns.result') }}</th>
+              <th>{{ t('columns.instance') }}</th>
+              <th>{{ t('columns.hits') }}</th>
+              <th>{{ t('columns.totalDamage') }}</th>
+              <th>{{ t('columns.maxHit') }}</th>
+              <th>{{ t('columns.worstSecond') }}</th>
+              <th>{{ t('columns.dps') }}</th>
+              <th>{{ t('columns.aliveSeconds') }}</th>
+              <th>{{ t('columns.combatSeconds') }}</th>
             </tr>
           </thead>
           <colgroup>
@@ -182,7 +183,7 @@ onBeforeUnmount(() => {
             >
               <td class="mono muted">{{ row.diedAt }}</td>
               <td class="name-cell">
-                <button type="button" class="unit-filter-link" title="点击按该单位筛选"
+                <button type="button" class="unit-filter-link" :title="t('common.filterByUnit')"
                         @click.stop="filterByVictim(row)">
                   {{ row.victimName || row.victimCode }}
                 </button>
@@ -190,7 +191,7 @@ onBeforeUnmount(() => {
               <td class="mono accent">{{ row.victimCode }}</td>
               <td class="mono muted">{{ formatAddr(row.victim) }}</td>
               <td>{{ playerText(row.victimOwner) }}</td>
-              <td>{{ row.kind }}</td>
+              <td>{{ row.kind === '死亡' ? t('kind.death') : row.kind }}</td>
               <td>{{ row.instanceIndex }}</td>
               <td>{{ row.hits }}</td>
               <td class="number strong">{{ formatFixed(row.totalDamage, 2) }}</td>
@@ -205,21 +206,21 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="rows.length === 0" class="table-empty-overlay">
           <div class="table-empty-message">
-            <strong>{{ loading ? '正在读取死亡结算…' : '暂无阵亡结算' }}</strong>
-            <span>{{ error || '进入地图并发生死亡后，WebHost 会按当前页从 SQLite 读取结算。' }}</span>
+            <strong>{{ t(loading ? 'deaths.loading' : 'deaths.empty') }}</strong>
+            <span>{{ error || t('deaths.emptyDescription') }}</span>
           </div>
         </div>
       </div>
       <footer class="table-footer">
         <span :title="error">
           {{ loading
-            ? '正在刷新当前页…'
-            : `共 ${settlementPage.total} 条 · 每页最多 ${pageSize} 条` }}
+            ? t('deaths.refreshing')
+            : t('paging.summary', { total: settlementPage.total, pageSize }) }}
         </span>
         <div class="pager">
-          <button :disabled="page <= 0" @click="changePage(-1)">上一页</button>
+          <button :disabled="page <= 0" @click="changePage(-1)">{{ t('paging.previous') }}</button>
           <span>{{ page + 1 }} / {{ pageCount }}</span>
-          <button :disabled="page >= pageCount - 1" @click="changePage(1)">下一页</button>
+          <button :disabled="page >= pageCount - 1" @click="changePage(1)">{{ t('paging.next') }}</button>
         </div>
       </footer>
     </div>
@@ -228,13 +229,13 @@ onBeforeUnmount(() => {
       <div class="table-card breakdown-card">
         <div class="section-heading compact-heading">
           <div>
-            <span class="eyebrow">DAMAGE BREAKDOWN</span>
-            <h2>伤害构成</h2>
+            <span class="eyebrow">{{ t('breakdown.eyebrow') }}</span>
+            <h2>{{ t('breakdown.title') }}</h2>
           </div>
           <span class="selection-label" v-if="selected">
             {{ unitLabel(selected.victimName, selected.victimCode, selected.victim) }}
           </span>
-          <span class="selection-label" v-else>本局全部事件</span>
+          <span class="selection-label" v-else>{{ t('breakdown.allEvents') }}</span>
         </div>
 
         <div class="breakdown-body">
@@ -243,17 +244,17 @@ onBeforeUnmount(() => {
               <table class="data-table breakdown-table">
               <thead>
                 <tr>
-                  <th>伤害来源</th>
-                  <th>是否攻击</th>
-                  <th>是否远程</th>
-                  <th>攻击类型</th>
-                  <th>伤害类型</th>
-                  <th>笔数</th>
-                  <th>原始伤害</th>
-                  <th>引擎伤害</th>
-                  <th>地图伤害</th>
-                  <th>净掉血</th>
-                  <th>占比</th>
+                  <th>{{ t('columns.source') }}</th>
+                  <th>{{ t('columns.isAttack') }}</th>
+                  <th>{{ t('columns.isRanged') }}</th>
+                  <th>{{ t('columns.attackType') }}</th>
+                  <th>{{ t('columns.damageType') }}</th>
+                  <th>{{ t('columns.count') }}</th>
+                  <th>{{ t('columns.rawDamage') }}</th>
+                  <th>{{ t('columns.engineDamage') }}</th>
+                  <th>{{ t('columns.mapDamage') }}</th>
+                  <th>{{ t('columns.netDamage') }}</th>
+                  <th>{{ t('columns.percent') }}</th>
                 </tr>
               </thead>
               <colgroup>
@@ -282,7 +283,13 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="breakdownRows.length === 0" class="table-empty-overlay compact">
               <div class="table-empty-message">
-                <span>{{ detailLoading ? '正在由 WebHost 汇总伤害构成…' : detailError || '当前死亡记录没有可聚合的伤害事件' }}</span>
+                <span>
+                  {{
+                    detailLoading
+                      ? t('breakdown.loading')
+                      : detailError || t('breakdown.empty')
+                  }}
+                </span>
               </div>
             </div>
           </div>

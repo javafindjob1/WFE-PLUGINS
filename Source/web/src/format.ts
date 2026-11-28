@@ -1,4 +1,5 @@
 import type { DamageEventRow, SettlementRow, Snapshot } from './types'
+import { currentLanguage, t } from './i18n'
 
 export const emptySnapshot: Snapshot = {
   schemaVersion: 1,
@@ -20,7 +21,7 @@ export const emptySnapshot: Snapshot = {
 
 export function formatNumber(value: number, digits = 1): string {
   if (!Number.isFinite(value)) return '?'
-  return value.toLocaleString('zh-CN', {
+  return value.toLocaleString(currentLanguage.value, {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })
@@ -59,7 +60,7 @@ export function unitIdentity(name: string, title: string, code: string, illusion
   const cleanName = name || code
   const cleanTitle = title && title !== name ? title : ''
   let text = cleanTitle ? `${cleanTitle}\n${cleanName}` : cleanName
-  if (illusion && !text.includes('镜像')) text += '（镜像）'
+  if (illusion && !/镜像|illusion/i.test(text)) text += t('common.mirrorSuffix')
   return text
 }
 
@@ -72,7 +73,10 @@ export function damageTypeText(event: Pick<DamageEventRow, 'damageType' | 'damag
   const single = event.damageMask !== 0 && (event.damageMask & (event.damageMask - 1)) === 0
   return single
     ? String(event.damageType)
-    : `${event.damageType}(多类型0x${event.damageMask.toString(16).toUpperCase()})`
+    : t('common.multiType', {
+        damageType: event.damageType,
+        mask: event.damageMask.toString(16).toUpperCase(),
+      })
 }
 
 export function settlementDps(row: SettlementRow): number {
