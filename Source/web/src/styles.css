@@ -4,25 +4,25 @@
   background: #11120f;
   font-synthesis: none;
   --bg: #11120f;
-  --panel: rgba(25, 26, 22, 0.97);
-  --panel-2: rgba(31, 32, 27, 0.98);
-  --line: rgba(204, 170, 94, 0.22);
-  --line-strong: rgba(214, 173, 82, 0.48);
-  --gold: #e5bd63;
-  --gold-bright: #ffda83;
-  --text: #e9e2d0;
-  --muted: #938e81;
+  --panel: rgba(31, 28, 21, 0.985);
+  --panel-2: rgba(41, 36, 25, 0.99);
+  --line: rgba(218, 178, 91, 0.29);
+  --line-strong: rgba(241, 193, 92, 0.64);
+  --gold: #efc45f;
+  --gold-bright: #ffe49b;
+  --text: #f2ead8;
+  --muted: #a99f8c;
   --teal: #62c9b7;
   --red: #e36d5f;
   --green: #7bc88b;
-  --surface-a: #11120f;
-  --surface-b: #171813;
-  --surface-c: #0e0f0d;
-  --skin-glow: rgba(158, 111, 35, 0.17);
-  --skin-glow-2: rgba(40, 122, 109, 0.12);
-  --bar-glow: rgba(217, 170, 71, 0.09);
-  --panel-glow: rgba(154, 111, 35, 0.16);
-  --table-head: #24251f;
+  --surface-a: #18140e;
+  --surface-b: #261c11;
+  --surface-c: #0d0a07;
+  --skin-glow: rgba(188, 132, 39, 0.13);
+  --skin-glow-2: rgba(40, 122, 109, 0.08);
+  --bar-glow: rgba(230, 177, 66, 0.12);
+  --panel-glow: rgba(154, 111, 35, 0.13);
+  --table-head: #342b1b;
   --selection-a: rgba(222, 175, 69, 0.2);
   --selection-b: rgba(222, 175, 69, 0.065);
   --selected-text: #f6e7c6;
@@ -1561,81 +1561,81 @@ button {
 }
 
 html[data-skin="frost"] {
-  --bg: #08131c;
-  --panel: rgba(13, 30, 43, 0.97);
-  --panel-2: rgba(19, 42, 58, 0.98);
-  --line: rgba(95, 178, 211, 0.24);
-  --line-strong: rgba(106, 204, 237, 0.56);
-  --gold: #6ec4e6;
-  --gold-bright: #b8efff;
-  --text: #d7eaf2;
-  --muted: #7995a3;
+  --bg: #071b2a;
+  --panel: rgba(13, 38, 55, 0.985);
+  --panel-2: rgba(20, 52, 73, 0.99);
+  --line: rgba(103, 190, 224, 0.32);
+  --line-strong: rgba(128, 222, 250, 0.68);
+  --gold: #78d0f1;
+  --gold-bright: #caf5ff;
+  --text: #e5f5fb;
+  --muted: #91b1c0;
   --teal: #4fd7c8;
   --red: #e16f78;
   --green: #72d6a7;
-  --surface-a: #08131c;
-  --surface-b: #102536;
-  --surface-c: #071018;
-  --skin-glow: rgba(48, 135, 181, 0.2);
-  --skin-glow-2: rgba(52, 181, 176, 0.12);
-  --bar-glow: rgba(68, 169, 218, 0.11);
-  --panel-glow: rgba(48, 135, 181, 0.2);
-  --table-head: #152b3b;
-  --selection-a: rgba(81, 184, 225, 0.22);
-  --selection-b: rgba(81, 184, 225, 0.07);
-  --selected-text: #dff7ff;
+  --surface-a: #071b2a;
+  --surface-b: #0f344b;
+  --surface-c: #041019;
+  --skin-glow: rgba(49, 144, 190, 0.14);
+  --skin-glow-2: rgba(52, 181, 176, 0.08);
+  --bar-glow: rgba(80, 183, 230, 0.13);
+  --panel-glow: rgba(48, 135, 181, 0.14);
+  --table-head: #1b465e;
+  --selection-a: rgba(95, 199, 238, 0.26);
+  --selection-b: rgba(95, 199, 238, 0.09);
+  --selected-text: #effcff;
 }
 
 html[data-skin="crimson"] {
-  --bg: #170b0d;
-  --panel: rgba(39, 17, 21, 0.97);
-  --panel-2: rgba(55, 23, 29, 0.98);
-  --line: rgba(210, 91, 94, 0.23);
-  --line-strong: rgba(235, 112, 106, 0.58);
-  --gold: #e98c86;
-  --gold-bright: #ffc5bf;
-  --text: #f0d9d6;
-  --muted: #a7817f;
+  --bg: #1a080c;
+  --panel: rgba(47, 18, 24, 0.985);
+  --panel-2: rgba(65, 25, 33, 0.99);
+  --line: rgba(225, 103, 105, 0.31);
+  --line-strong: rgba(255, 132, 125, 0.68);
+  --gold: #f49a93;
+  --gold-bright: #ffd6d0;
+  --text: #ffebe8;
+  --muted: #c19b98;
   --teal: #d6a66e;
   --red: #ff716b;
   --green: #9ac78b;
-  --surface-a: #170b0d;
-  --surface-b: #2b1218;
-  --surface-c: #100709;
-  --skin-glow: rgba(183, 54, 59, 0.22);
-  --skin-glow-2: rgba(178, 111, 47, 0.11);
-  --bar-glow: rgba(207, 78, 79, 0.12);
-  --panel-glow: rgba(183, 54, 59, 0.21);
-  --table-head: #32181e;
-  --selection-a: rgba(218, 80, 83, 0.23);
-  --selection-b: rgba(218, 80, 83, 0.075);
-  --selected-text: #ffe5e2;
+  --surface-a: #1a080c;
+  --surface-b: #351119;
+  --surface-c: #0d0406;
+  --skin-glow: rgba(203, 61, 67, 0.16);
+  --skin-glow-2: rgba(178, 111, 47, 0.08);
+  --bar-glow: rgba(226, 88, 88, 0.14);
+  --panel-glow: rgba(183, 54, 59, 0.15);
+  --table-head: #421a21;
+  --selection-a: rgba(235, 91, 93, 0.26);
+  --selection-b: rgba(235, 91, 93, 0.09);
+  --selected-text: #fff2ef;
 }
 
 html[data-skin="jade"] {
-  --bg: #071712;
-  --panel: rgba(13, 36, 29, 0.97);
-  --panel-2: rgba(19, 50, 40, 0.98);
-  --line: rgba(80, 180, 135, 0.24);
-  --line-strong: rgba(92, 210, 158, 0.56);
-  --gold: #6bd0a1;
-  --gold-bright: #b6f3d5;
-  --text: #d9eee5;
-  --muted: #79a291;
+  --bg: #071d16;
+  --panel: rgba(15, 43, 34, 0.985);
+  --panel-2: rgba(22, 59, 46, 0.99);
+  --line: rgba(94, 194, 147, 0.31);
+  --line-strong: rgba(112, 229, 176, 0.67);
+  --gold: #79d9ad;
+  --gold-bright: #c7f9df;
+  --text: #e5f7ef;
+  --muted: #93b9a8;
   --teal: #5ddbc5;
   --red: #e47d73;
   --green: #7bd58f;
-  --surface-a: #071712;
-  --surface-b: #102a21;
-  --surface-c: #06100c;
-  --skin-glow: rgba(43, 164, 113, 0.2);
-  --skin-glow-2: rgba(44, 177, 153, 0.11);
-  --bar-glow: rgba(65, 184, 130, 0.11);
-  --panel-glow: rgba(43, 164, 113, 0.19);
-  --table-head: #16352a;
-  --selection-a: rgba(82, 200, 145, 0.22);
-  --selection-b: rgba(82, 200, 145, 0.07);
-  --selected-text: #e0fff1;
+  --surface-a: #071d16;
+  --surface-b: #113528;
+  --surface-c: #040f0b;
+  --skin-glow: rgba(45, 173, 118, 0.14);
+  --skin-glow-2: rgba(44, 177, 153, 0.08);
+  --bar-glow: rgba(77, 200, 143, 0.13);
+  --panel-glow: rgba(43, 164, 113, 0.14);
+  --table-head: #1d4938;
+  --selection-a: rgba(96, 217, 160, 0.26);
+  --selection-b: rgba(96, 217, 160, 0.09);
+  --selected-text: #f0fff8;
 }
 
 html[data-skin] {
@@ -1652,8 +1652,8 @@ html[data-skin] body {
 html[data-skin] .app-shell {
   border-color: var(--line-strong);
   background:
-    linear-gradient(90deg, rgba(255, 255, 255, 0.015) 1px, transparent 1px) 0 0 / 36px 36px,
-    linear-gradient(rgba(255, 255, 255, 0.012) 1px, transparent 1px) 0 0 / 36px 36px,
+    linear-gradient(90deg, rgba(255, 255, 255, 0.006) 1px, transparent 1px) 0 0 / 36px 36px,
+    linear-gradient(rgba(255, 255, 255, 0.005) 1px, transparent 1px) 0 0 / 36px 36px,
     var(--surface-a);
 }
 
@@ -1747,6 +1747,18 @@ html[data-skin] .data-table th {
   border-color: var(--line);
   color: var(--muted);
   background: var(--table-head);
+}
+
+html[data-skin] .data-table td {
+  color: color-mix(in srgb, var(--text) 88%, var(--muted));
+}
+
+html[data-skin] .data-table tbody tr:nth-child(odd) td {
+  background: rgba(255, 255, 255, 0.018);
+}
+
+html[data-skin] .data-table tbody tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.032);
 }
 
 html[data-skin] .data-table tbody tr:hover td {
