@@ -787,15 +787,15 @@ static void DdhSummaryChartRender(void)
                               rowY + 0.0008f, g_ddhSummaryFont * 0.62f,
                               0xFFD8D8D8u);
         DdhSummarySetBar(60 + t, "Textures\\Black32.blp",
-                         g_ddhSummaryX + 0.132f, rowY + 0.001f,
-                         g_ddhSummaryX + 0.190f, rowY - 0.010f);
+                         g_ddhSummaryX + 0.060f, rowY + 0.001f,
+                         g_ddhSummaryX + 0.125f, rowY - 0.010f);
         if (typeTotal[t] > 0.01f)
         {
-            float width = typeTotal[t] / (typeMax > 0.01f ? typeMax : 1.0f) * 0.058f;
+            float width = typeTotal[t] / (typeMax > 0.01f ? typeMax : 1.0f) * 0.065f;
             if (width < 0.003f) width = 0.003f;
             DdhSummarySetBar(20 + t, typeBars[t],
-                             g_ddhSummaryX + 0.132f, rowY + 0.001f,
-                             g_ddhSummaryX + 0.132f + width, rowY - 0.010f);
+                             g_ddhSummaryX + 0.060f, rowY + 0.001f,
+                             g_ddhSummaryX + 0.060f + width, rowY - 0.010f);
         }
         DdhSummaryText(14 + t,
                        typeNames[language][t],
