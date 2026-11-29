@@ -69,6 +69,7 @@ static struct
 
 static uint32_t g_ddhSummaryUi = 0;
 static uint32_t g_ddhSummaryBg = 0;
+static int g_ddhSummaryThemeIndex = -1;
 static uint32_t g_ddhSummaryBars[DDH_SUMMARY_CHART_BAR_MAX];
 static char g_ddhSummaryBarTex[DDH_SUMMARY_CHART_BAR_MAX][64];
 static uint32_t g_ddhSummaryTexts[DDH_SUMMARY_CHART_TEXT_MAX];
@@ -171,6 +172,7 @@ static void DdhSummaryResetFrames(uint32_t ui)
     if (g_ddhSummaryUi == ui && g_ddhSummaryUi) return;
     g_ddhSummaryUi = ui;
     g_ddhSummaryBg = 0;
+    g_ddhSummaryThemeIndex = -1;
     memset(g_ddhSummaryBars, 0, sizeof(g_ddhSummaryBars));
     memset(g_ddhSummaryBarTex, 0, sizeof(g_ddhSummaryBarTex));
     memset(g_ddhSummaryTexts, 0, sizeof(g_ddhSummaryTexts));
@@ -642,6 +644,18 @@ static void DdhSummaryChartRenderCollapsed(void)
 
 static void DdhSummaryChartRender(void)
 {
+    static const char* themeBackgrounds[4] = {
+        "UI\\Widgets\\EscMenu\\Human\\human-options-menu-background.blp",
+        "UI\\Widgets\\EscMenu\\Orc\\orc-options-menu-background.blp",
+        "UI\\Widgets\\EscMenu\\Undead\\undead-options-menu-background.blp",
+        "UI\\Widgets\\EscMenu\\NightElf\\nightelf-options-menu-background.blp"
+    };
+    static const char* themeBorders[4] = {
+        "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\Orc\\orc-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\Undead\\undead-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\NightElf\\nightelf-options-menu-border.blp"
+    };
     static const char* typeNames[9][DDH_SUMMARY_CHART_TYPES] = {
         { "物理", "法术", "纯粹", "移除" },
         { "Physical", "Magic", "Pure", "Removal" },
@@ -704,21 +718,23 @@ static void DdhSummaryChartRender(void)
     else
         DdhSummaryResetFrames(ui);
 
+    const int theme = DdhSummaryThemeIndex();
     if (!g_ddhSummaryBg)
     {
         __try { g_ddhSummaryBg = ((fn_ddh_summary_create_backdrop_t)(uintptr_t)g_ddhSummaryCreateBackdrop)(ui, 0, 0); }
         __except (EXCEPTION_EXECUTE_HANDLER) { g_ddhSummaryBg = 0; }
-        if (g_ddhSummaryBg)
+    }
+    if (g_ddhSummaryBg && g_ddhSummaryThemeIndex != theme)
+    {
+        __try
         {
-            __try
-            {
-                ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
-                    ((void*)(uintptr_t)g_ddhSummaryBg, 0,
-                     "UI\\Widgets\\EscMenu\\Human\\human-options-menu-background.blp", 0xFFu, 1u,
-                     "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp", 1u);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) { }
+            ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
+                ((void*)(uintptr_t)g_ddhSummaryBg, 0,
+                 themeBackgrounds[theme], 0xFFu, 1u,
+                 themeBorders[theme], 1u);
         }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        g_ddhSummaryThemeIndex = theme;
     }
     DdhSummarySetRect(g_ddhSummaryBg,
                       g_ddhSummaryX - 0.012f, g_ddhSummaryY + 0.012f,

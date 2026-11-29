@@ -3455,6 +3455,41 @@ static int DdhLocalPlayerSlot(void)
     return slot < 24u ? (int)slot : -1;
 }
 
+static uint32_t      g_ddhNatGetPlayerRace = 0;
+static volatile LONG g_ddhPlayerRaceTries = 0;
+
+static uint32_t DdhGetPlayerRaceNative(void)
+{
+    if (g_ddhNatGetPlayerRace) return g_ddhNatGetPlayerRace;
+    if (InterlockedIncrement(&g_ddhPlayerRaceTries) > 16) return 0;
+    g_ddhNatGetPlayerRace = FindNativeFunc("GetPlayerRace");
+    if (g_ddhNatGetPlayerRace)
+        LogLine("阵亡总结：GetPlayerRace native 已定位（0x%08X）", g_ddhNatGetPlayerRace);
+    return g_ddhNatGetPlayerRace;
+}
+
+/* 0=Human, 1=Orc, 2=Undead, 3=NightElf */
+static int DdhSummaryThemeIndex(void)
+{
+    const uint32_t playerFn = DdhGetPlayerNative();
+    const uint32_t raceFn = DdhGetPlayerRaceNative();
+    const int slot = DdhLocalPlayerSlot();
+    if (!playerFn || !raceFn || slot < 0) return 0;
+
+    uint32_t player = 0;
+    int race = 0;
+    __try
+    {
+        player = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)playerFn)((uint32_t)slot);
+        if (player) race = (int)((uint32_t (__cdecl*)(uint32_t))(uintptr_t)raceFn)(player);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        race = 0;
+    }
+    return race >= 1 && race <= 4 ? race - 1 : 0;
+}
+
 static volatile LONG g_ddhSummaryDisplayEnabled = -1;
 static volatile LONG g_ddhSummaryDisplayCheckedAt = 0;
 
