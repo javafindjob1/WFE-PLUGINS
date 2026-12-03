@@ -2500,6 +2500,7 @@ struct DdhTrack
 };
 
 static DdhTrack g_ddhTrack;
+static char g_ddhPlayerNames[24][96];
 
 struct DdhSelfSummary
 {
@@ -3265,6 +3266,90 @@ static uint32_t DdhGetPlayerNative(void)
     return g_ddhNatPlayer;
 }
 
+static const char* DdhJassStr(const void* h);
+static uint32_t g_ddhNatGetPlayerName = 0;
+static volatile LONG g_ddhPlayerNameTries = 0;
+
+static uint32_t DdhGetPlayerNameNative(void)
+{
+    if (g_ddhNatGetPlayerName) return g_ddhNatGetPlayerName;
+    if (InterlockedIncrement(&g_ddhPlayerNameTries) > 16) return 0;
+    g_ddhNatGetPlayerName = FindNativeFunc("GetPlayerName");
+    if (g_ddhNatGetPlayerName)
+        LogLine("统计：GetPlayerName native 已定位（0x%08X）",
+                g_ddhNatGetPlayerName);
+    return g_ddhNatGetPlayerName;
+}
+
+static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
+{
+    if (!out || cap < 2) return false;
+    out[0] = 0;
+    if (owner < 0 || owner >= 24) return false;
+
+    const uint32_t playerFn = DdhGetPlayerNative();
+    const uint32_t nameFn = DdhGetPlayerNameNative();
+    if (!playerFn || !nameFn) return false;
+
+    uint32_t player = 0;
+    uint32_t nameHandle = 0;
+    __try
+    {
+        player = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)playerFn)(
+            (uint32_t)owner);
+        if (player)
+            nameHandle = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)nameFn)(
+                player);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        nameHandle = 0;
+    }
+    if (!nameHandle) return false;
+
+    const char* raw = DdhJassStr((const void*)(uintptr_t)nameHandle);
+    if (!raw) return false;
+
+    char copied[192] = { 0 };
+    __try
+    {
+        strncpy_s(copied, sizeof(copied), raw, _TRUNCATE);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        copied[0] = 0;
+    }
+    if (!copied[0]) return false;
+
+    char cleaned[192] = { 0 };
+    DdhCleanName(copied, cleaned, sizeof(cleaned));
+    if (!cleaned[0]) return false;
+    DdhUtf8SafeCopy(out, cap, cleaned, cap - 1);
+    return out[0] != 0;
+}
+
+static void DdhCachePlayerNames(void)
+{
+    for (int owner = 0; owner < 24; ++owner)
+    {
+        if (!DdhReadPlayerNickname(owner, g_ddhPlayerNames[owner],
+                                   sizeof(g_ddhPlayerNames[owner])))
+            DdhSprintf(g_ddhPlayerNames[owner],
+                       sizeof(g_ddhPlayerNames[owner]), "玩家%d", owner + 1);
+    }
+}
+
+static void DdhPlayerNameCached(int32_t owner, char* out, size_t cap)
+{
+    if (!out || cap < 2) return;
+    if (owner >= 0 && owner < 24 && g_ddhPlayerNames[owner][0])
+        strncpy_s(out, cap, g_ddhPlayerNames[owner], _TRUNCATE);
+    else if (owner >= 0 && owner < 24)
+        DdhSprintf(out, cap, "玩家%d", owner + 1);
+    else
+        strcpy_s(out, cap, "其他");
+}
+
 static uint32_t DdhGetPlayersNative(void)
 {
     if (g_ddhNatGetPlayers) return g_ddhNatGetPlayers;
@@ -3871,47 +3956,51 @@ static void DdhTrackEvent(const DdhEvent* e)
         return;
     }
 
-    const double eff = DdhEventEffective(e);
-    const double net = e->hpValid ? (double)e->actual : 0.0;
-    const double hit = e->hpValid ? net : eff;
+    if (e->source && e->source != e->victim)
+    {
+        const double eff = DdhEventEffective(e);
+        const double net = e->hpValid ? (double)e->actual : 0.0;
+        const double hit = e->hpValid ? net : eff;
 
-    g_ddhTrack.hits++;
-    g_ddhTrack.raw += (double)e->amount;
-    if (e->engineValid) g_ddhTrack.engine += (double)e->engineDamage;
-    g_ddhTrack.map += eff;
-    g_ddhTrack.net += net;
-    if (hit > (double)g_ddhTrack.maxHit) g_ddhTrack.maxHit = (float)hit;
+        g_ddhTrack.hits++;
+        g_ddhTrack.raw += (double)e->amount;
+        if (e->engineValid) g_ddhTrack.engine += (double)e->engineDamage;
+        g_ddhTrack.map += eff;
+        g_ddhTrack.net += net;
+        if (hit > (double)g_ddhTrack.maxHit) g_ddhTrack.maxHit = (float)hit;
 
-    /* 来源累计：按类型码合并（同码不同单位算一条，显示按“名�?�?”）；没码就按指针分 */
-    const uint32_t key = e->sourceCode ? e->sourceCode : e->source;
-    DdhSrcStat* s = NULL;
-    for (uint32_t i = 0; i < g_ddhTrack.srcCount; i++)
-    {
-        const DdhSrcStat* cur = &g_ddhTrack.src[i];
-        const uint32_t curKey = cur->code ? cur->code : cur->source;
-        if (curKey == key) { s = &g_ddhTrack.src[i]; break; }
-    }
-    if (!s && g_ddhTrack.srcCount < DDH_SRC_MAX)
-    {
-        s = &g_ddhTrack.src[g_ddhTrack.srcCount++];
-        s->source  = e->source;
-        s->code    = e->sourceCode;
-        s->hits    = 0;
-        s->maxHit  = 0.0f;
-        s->raw     = 0.0;
-        s->engine  = 0.0;
-        s->map     = 0.0;
-        s->net     = 0.0;
-        DdhUnitLabelSafe(e->source, e->sourceCode, s->label, sizeof(s->label));
-    }
-    if (s)
-    {
-        s->hits++;
-        s->raw += (double)e->amount;
-        if (e->engineValid) s->engine += (double)e->engineDamage;
-        s->map += eff;
-        s->net += net;
-        if (hit > (double)s->maxHit) s->maxHit = (float)hit;
+        const uint32_t key = e->sourceOwner >= 0
+            ? 0x100u + (uint32_t)e->sourceOwner : 0xFFFFFFFFu;
+        DdhSrcStat* s = NULL;
+        for (uint32_t i = 0; i < g_ddhTrack.srcCount; i++)
+        {
+            const DdhSrcStat* cur = &g_ddhTrack.src[i];
+            const uint32_t curKey = cur->code ? cur->code : cur->source;
+            if (curKey == key) { s = &g_ddhTrack.src[i]; break; }
+        }
+        if (!s && g_ddhTrack.srcCount < DDH_SRC_MAX)
+        {
+            s = &g_ddhTrack.src[g_ddhTrack.srcCount++];
+            s->source  = e->sourceOwner >= 0
+                ? 0x100u + (uint32_t)e->sourceOwner : 0xFFFFFFFFu;
+            s->code    = 0;
+            s->hits    = 0;
+            s->maxHit  = 0.0f;
+            s->raw     = 0.0;
+            s->engine  = 0.0;
+            s->map     = 0.0;
+            s->net     = 0.0;
+            DdhPlayerNameCached(e->sourceOwner, s->label, sizeof(s->label));
+        }
+        if (s)
+        {
+            s->hits++;
+            s->raw += (double)e->amount;
+            if (e->engineValid) s->engine += (double)e->engineDamage;
+            s->map += eff;
+            s->net += net;
+            if (hit > (double)s->maxHit) s->maxHit = (float)hit;
+        }
     }
 
     /* 死亡：后血 <= 0 且本层前血 > 0（hpValid 就是这么定义的）。只排一次，发送在
@@ -4096,6 +4185,7 @@ static void DdhDoRecord(void)
     const uint32_t oldUnit = g_ddhTrack.unit;
     const uint32_t oldHits = g_ddhTrack.hits;
 
+    DdhCachePlayerNames();
     memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
     g_ddhTrack.unit    = unit;
     g_ddhTrack.code    = code;
