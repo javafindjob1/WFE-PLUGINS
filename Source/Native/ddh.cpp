@@ -2480,6 +2480,7 @@ struct DdhSrcStat
     uint32_t source;    /* 来源单位对象指针 */
     uint32_t code;      /* 来源类型码 */
     int32_t  owner;     /* 来源所属玩家槽位（0 基；-1 = 未知） */
+    uint32_t illusion;  /* 1 = 镜像单位 */
     uint32_t hits;
     float    maxHit;
     double   raw, engine, map, net;
@@ -4109,28 +4110,38 @@ static void DdhTrackEvent(const DdhEvent* e)
         g_ddhTrack.net += net;
         if (hit > (double)g_ddhTrack.maxHit) g_ddhTrack.maxHit = (float)hit;
 
-        const uint32_t key = e->source ? e->source : e->sourceCode;
+        const uint32_t illusion =
+            (e->flags & DDH_EVENT_FLAG_SOURCE_ILLUSION) ? 1u : 0u;
         DdhSrcStat* s = NULL;
         for (uint32_t i = 0; i < g_ddhTrack.srcCount; i++)
         {
             const DdhSrcStat* cur = &g_ddhTrack.src[i];
-            const uint32_t curKey = cur->source ? cur->source : cur->code;
-            if (curKey == key) { s = &g_ddhTrack.src[i]; break; }
+            if (cur->owner == e->sourceOwner &&
+                cur->code == e->sourceCode &&
+                cur->illusion == illusion)
+            {
+                s = &g_ddhTrack.src[i];
+                break;
+            }
         }
         if (!s && g_ddhTrack.srcCount < DDH_SRC_MAX)
         {
             s = &g_ddhTrack.src[g_ddhTrack.srcCount++];
-            s->source  = e->source;
-            s->code    = e->sourceCode;
-            s->owner   = e->sourceOwner;
-            s->hits    = 0;
-            s->maxHit  = 0.0f;
-            s->raw     = 0.0;
-            s->engine  = 0.0;
-            s->map     = 0.0;
-            s->net     = 0.0;
+            memset(s, 0, sizeof(*s));
+            s->source   = e->source;
+            s->code     = e->sourceCode;
+            s->owner    = e->sourceOwner;
+            s->illusion = illusion;
+
+            char label[96] = { 0 };
+            char nameOnly[96] = { 0 };
             DdhUnitLabelSafe(e->source, e->sourceCode,
-                             s->label, sizeof(s->label));
+                             label, sizeof(label));
+            DdhStripCodeSuffix(label, nameOnly, sizeof(nameOnly));
+            if (illusion)
+                DdhSprintf(s->label, sizeof(s->label), "%s镜像", nameOnly);
+            else
+                strncpy_s(s->label, sizeof(s->label), nameOnly, _TRUNCATE);
         }
         if (s)
         {
