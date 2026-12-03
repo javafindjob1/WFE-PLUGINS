@@ -6,6 +6,7 @@ War3DeathSettlement 发布包
 
 2.0.1 发布版禁止运行期日志写入：不创建 dss-*.log、ddh-*.log 或
 ddh-hook-*.log；桌面异常改为直接弹窗提示。
+桌面程序 War3DeathSettlement.exe 已嵌入独立应用图标。
 
 运行前置条件：
   - Microsoft Edge WebView2 Runtime
