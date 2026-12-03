@@ -60,8 +60,9 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
     dotnet publish (Join-Path $sourceRoot 'DesktopHost\War3DeathSettlement.Desktop.csproj') `
         -c Release -r win-x64 --self-contained true `
         -o $desktopDir `
-        -p:PublishSingleFile=false `
-        -p:PublishReadyToRun=true `
+        -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:PublishReadyToRun=false `
         -p:UseSharedCompilation=false `
         --nologo `
         --source $NuGetSource

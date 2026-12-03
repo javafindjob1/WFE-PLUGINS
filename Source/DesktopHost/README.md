@@ -1,8 +1,8 @@
 # Vue Desktop
 
 主界面使用 Vue 3，桌面容器使用 WinForms + WebView2。旧 WinForms 页面保留作回滚参考，
-正式发布由 `War3DeathSettlement.Desktop.csproj` 生成 ReadyToRun 多文件自包含
-桌面目录，入口为 `War3DeathSettlement.exe`。
+正式发布由 `War3DeathSettlement.Desktop.csproj` 生成单文件
+`War3DeathSettlement.exe`。
 
 ## 职责划分
 
@@ -21,7 +21,7 @@ cd <DeathSettlement>
 
 1. 安装前端依赖并构建 `web`。
 2. 重新编译 `Native\UDamageWatcher.dll`。
-3. 发布自包含、ReadyToRun 多文件的桌面程序。
+3. 发布自包含、单文件、无压缩的桌面程序。
 4. 将发布包写入仓库根目录 `..\release\`。
 
 ## 桌面命令
@@ -48,7 +48,6 @@ Vue 静态资源嵌入 exe，不依赖同目录网页文件。WebView2 Runtime �
 ```text
 Desktop\
   War3DeathSettlement.exe
-  [.NET 运行时与依赖文件]
 Game\
   WFE-Libraries\
     UDamageWatcher.dll
@@ -60,4 +59,3 @@ Game\
 2. 运行 `Desktop\War3DeathSettlement.exe`。
 3. 桌面程序只读取 ddh 写入的 SQLite，不注入游戏，也不请求 CUnit 属性。
 
-注意：`War3DeathSettlement.exe` 不能脱离 Desktop 目录中的依赖文件单独运行。

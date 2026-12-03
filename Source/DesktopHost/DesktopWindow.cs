@@ -11,6 +11,8 @@ namespace War3DeathSettlement.Desktop;
 
 internal sealed class DesktopWindow : Form
 {
+    public event Action? Ready;
+
     private const string AppHost = "ddh-desktop.local";
     private readonly DesktopRuntime _runtime = new();
     private readonly WebView2 _web = new()
@@ -39,12 +41,17 @@ internal sealed class DesktopWindow : Form
         FormBorderStyle = FormBorderStyle.None;
         MinimumSize = new Size(980, 620);
         StartPosition = FormStartPosition.CenterScreen;
-        Opacity = 0.0;
         BackColor = Color.FromArgb(17, 18, 15);
         ForeColor = Color.Gainsboro;
         Controls.Add(_web);
 
-        Load += async (_, _) => await InitializeWebAsync();
+        Shown += async (_, _) =>
+        {
+            // Let the dark form paint its first frame before WebView2 starts
+            // creating native child windows and loading the embedded UI.
+            await Task.Delay(80);
+            await InitializeWebAsync();
+        };
         FormClosed += (_, _) =>
         {
             _timer.Stop();
@@ -127,11 +134,11 @@ internal sealed class DesktopWindow : Form
                 }
                 Log.Write("Vue 桌面页面加载完成");
                 _web.Visible = true;
-                Opacity = 1.0;
                 _webReady = true;
                 QueueSnapshot();
                 PostWindowState();
                 _timer.Start();
+                Ready?.Invoke();
             };
             core.Navigate($"https://{AppHost}/index.html");
         }
