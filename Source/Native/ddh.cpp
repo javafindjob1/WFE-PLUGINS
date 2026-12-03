@@ -3393,23 +3393,14 @@ static bool DdhJassRuntimeStringText(uint32_t id, char* out, size_t cap,
     if (source) *source = 0;
     if (!id || !out || cap < 2 || !g_modBase) return false;
 
-    uint32_t vms[2] = { SafeU32(g_modBase, DDH_RVA_CTX_GLOBAL), 0 };
-    vms[1] = DdhJassVmFromInstance();
-    for (int i = 0; i < 2; ++i)
-    {
-        uint32_t entry = 0;
-        if (!vms[i] || (i == 1 && vms[i] == vms[0]))
-            continue;
-        if (!DdhRuntimeStringEntry(vms[i], id, &entry, NULL, NULL, NULL))
-            continue;
-        if (DdhRuntimeStringEntryText(entry, out, cap))
-        {
-            if (source) *source = i + 1;
-            return true;
-        }
-    }
-
-    return false;
+    const uint32_t vm = DdhJassVmFromInstance();
+    uint32_t entry = 0;
+    if (!DdhRuntimeStringEntry(vm, id, &entry, NULL, NULL, NULL))
+        return false;
+    if (!DdhRuntimeStringEntryText(entry, out, cap))
+        return false;
+    if (source) *source = 1;
+    return true;
 }
 
 static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
@@ -3458,7 +3449,7 @@ static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
             LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
                     "运行期字符串表[%s] -> \"%s\"",
                     owner, player, nameValue,
-                    runtimeSource == 1 ? "全局VM" : "get_jass_vm", out);
+                    runtimeSource == 1 ? "get_jass_vm" : "unknown", out);
         return true;
     }
 
@@ -3509,19 +3500,13 @@ static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
     if (nameValue < 0x100000u &&
         InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
     {
-        const uint32_t globalVm = SafeU32(g_modBase, DDH_RVA_CTX_GLOBAL);
-        const uint32_t instanceVm = DdhJassVmFromInstance();
-        uint32_t gEntry = 0, gTable = 0, gMax = 0, gArray = 0;
-        uint32_t iEntry = 0, iTable = 0, iMax = 0, iArray = 0;
-        DdhRuntimeStringEntry(globalVm, nameValue, &gEntry, &gTable, &gMax, &gArray);
-        DdhRuntimeStringEntry(instanceVm, nameValue, &iEntry, &iTable, &iMax, &iArray);
+        const uint32_t vm = DdhJassVmFromInstance();
+        uint32_t entry = 0, table = 0, maxSize = 0, array = 0;
+        DdhRuntimeStringEntry(vm, nameValue, &entry, &table, &maxSize, &array);
         LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
-                "运行期字符串表未命中；globalVM=0x%08X table=0x%08X "
-                "max=%u array=0x%08X entry=0x%08X；instanceVM=0x%08X "
-                "table=0x%08X max=%u array=0x%08X entry=0x%08X",
-                owner, player, nameValue,
-                globalVm, gTable, gMax, gArray, gEntry,
-                instanceVm, iTable, iMax, iArray, iEntry);
+                "运行期字符串表未命中；VM=0x%08X table=0x%08X "
+                "max=%u array=0x%08X entry=0x%08X",
+                owner, player, nameValue, vm, table, maxSize, array, entry);
     }
     return false;
 }
