@@ -60,7 +60,7 @@ dotnet publish (Join-Path $sourceRoot 'DesktopHost\War3DeathSettlement.Desktop.c
     -o $desktopDir `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=true `
+    -p:EnableCompressionInSingleFile=false `
     --nologo `
     --source $NuGetSource
 if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed ($LASTEXITCODE)" }
