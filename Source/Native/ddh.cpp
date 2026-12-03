@@ -2416,11 +2416,11 @@ static HANDLE         g_ddhHkThread    = NULL;
 static volatile LONG  g_ddhPendR       = 0;
 static volatile LONG  g_ddhPendS       = 0;
 static volatile LONG  g_ddhPendQ       = 0;
-static volatile LONG  g_ddhAutoSend    = 1;    /* 默认开；S 切换 */
+static volatile LONG  g_ddhAutoSend    = 1;    /* 默认开；S 不再用于切换发送状态 */
 static volatile LONG  g_ddhHkPressLogged  = 0;
 static volatile LONG  g_ddhHkActionLogged = 0;
 static volatile LONG  g_ddhHkFailLogged   = 0;
-static volatile LONG  g_ddhHkToggleLogged = 0;
+static volatile LONG  g_ddhHkCancelLogged = 0;
 static volatile LONG  g_ddhHkQueryLogged  = 0;
 static volatile LONG  g_ddhHkPanelLogged  = 0;
 
@@ -2949,6 +2949,22 @@ static void DdhStripCodeSuffix(const char* label, char* out, size_t cap)
      Σ净掉血 <= 0（这条结算没有可信血量）时退回“原始伤害”口径，免得整段�?0%�?
    只拼“项”的部分（不含【伤害】标签），项之间一个空格�?
    返回写进去的项数�? = 没有可显示的来源，调用方就别打【伤害】段了）�?*/
+/* 魔兽标准 24 个玩家颜色槽位。source = 0x100 + 0-based owner slot。 */
+static const char* DdhPlayerColorTag(uint32_t source)
+{
+    static const char* const kColors[24] = {
+        "|cffff0303", "|cff0042ff", "|cff1ce6b9", "|cff540081",
+        "|cfffebf0d", "|cfffe8a0e", "|cff20c000", "|cffe55bb0",
+        "|cff959697", "|cff7ebff1", "|cff106246", "|cff4e2a04",
+        "|cff9b0000", "|cff0000c3", "|cff00eaff", "|cffbe00ff",
+        "|cffebe900", "|cffffa64f", "|cff00ff00", "|cffdd00ff",
+        "|cff6b6b6b", "|cffece6d5", "|cff00781c", "|cffa46f33"
+    };
+    if (source >= 0x100u && source < 0x100u + 24u)
+        return kColors[source - 0x100u];
+    return "|cff959697";
+}
+
 static int DdhBuildShareItems(const DdhSrcStat* src, uint32_t n, double totalNet, double totalRaw,
                               int maxItems, char* out, size_t outCap)
 {
@@ -2993,7 +3009,9 @@ static int DdhBuildShareItems(const DdhSrcStat* src, uint32_t n, double totalNet
         DdhSprintf(num, sizeof(num), "%.1f%%", pct);
 
         if (used) DdhAppendRaw(out, outCap, " ");
+        DdhAppendRaw(out, outCap, DdhPlayerColorTag(s->source));
         DdhAppendUnitName(out, outCap, nameOnly);      /* 名字：引擎原字节直接�?*/
+        DdhAppendRaw(out, outCap, "|r");
         DdhAppendRaw(out, outCap, num);
         used++;
     }
@@ -3269,6 +3287,51 @@ static uint32_t DdhGetPlayerNative(void)
 static volatile LONG g_ddhPlayerNameReadLogged = 0;
 static volatile LONG g_ddhPlayerNameProbeLogged = 0;
 
+/* 昵称最多展示 4 个 Unicode 字符；超长时保留前 4 个完整字符并追加 ".."。 */
+static void DdhNicknameDisplayText(const char* src, char* out, size_t cap)
+{
+    if (!out || cap < 2) return;
+    out[0] = 0;
+    if (!src || !src[0]) return;
+
+    size_t bytes = 0;
+    unsigned chars = 0;
+    while (src[bytes] && chars < 4u)
+    {
+        const unsigned char c = (unsigned char)src[bytes];
+        size_t len = 1;
+        if ((c & 0xE0u) == 0xC0u) len = 2;
+        else if ((c & 0xF0u) == 0xE0u) len = 3;
+        else if ((c & 0xF8u) == 0xF0u) len = 4;
+        bytes += len;
+        chars++;
+    }
+
+    if (!src[bytes])
+    {
+        DdhUtf8SafeCopy(out, cap, src, cap - 1);
+        return;
+    }
+
+    static const char kSuffix[] = "..";
+    const size_t suffixLen = sizeof(kSuffix) - 1;
+    if (cap <= suffixLen)
+    {
+        DdhUtf8SafeCopy(out, cap, src, cap - 1);
+        return;
+    }
+
+    while (bytes + suffixLen >= cap)
+    {
+        bytes--;
+        while (bytes > 0 && ((unsigned char)src[bytes] & 0xC0u) == 0x80u)
+            bytes--;
+    }
+    memcpy(out, src, bytes);
+    memcpy(out + bytes, kSuffix, suffixLen);
+    out[bytes + suffixLen] = 0;
+}
+
 static bool DdhNicknameCandidateText(uint32_t ptr, char* out, size_t cap)
 {
     if (!out || cap < 2) return false;
@@ -3303,8 +3366,8 @@ static bool DdhNicknameCandidateText(uint32_t ptr, char* out, size_t cap)
 
     char cleaned[192] = { 0 };
     DdhCleanName(normalized, cleaned, sizeof(cleaned));
-    if (!cleaned[0] || strlen(cleaned) > 63u) return false;
-    strncpy_s(out, cap, cleaned, _TRUNCATE);
+    if (!cleaned[0]) return false;
+    DdhNicknameDisplayText(cleaned, out, cap);
     return true;
 }
 
@@ -3942,6 +4005,9 @@ static void DdhGlobalAdd(const DdhEvent* e)
 
 static void DdhTrackEvent(const DdhEvent* e)
 {
+    /* S 取消后 unit=0：伤害事件不再进入任何受击累计。下一次 R 再开启。 */
+    if (!g_ddhTrack.unit) return;
+
     DdhSelfSummaryEvent(e);
     DdhGlobalAdd(e);
 
@@ -4234,20 +4300,29 @@ static void DdhDoRecord(void)
         LogLine("热键：上一个记录单位 0x%08X 的 %u 次受击统计已丢弃", oldUnit, (unsigned)oldHits);
 }
 
-/* ---- S：自动发送开关（统计照旧，只是不再发�?----
-   v11：开/关都在本机消息区提示一句（只本机可见，不进公共聊天）�?*/
-static void DdhDoToggle(void)
+/* ---- S：取消当前记录并清空伤害缓存；不设置阻止下一次 R 的状态。 ---- */
+static void DdhClearDamageCache(void)
 {
-    const LONG cur = InterlockedCompareExchange(&g_ddhAutoSend, 0, 0);
-    const LONG now = cur ? 0 : 1;
-    InterlockedExchange(&g_ddhAutoSend, now);
+    memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
+    memset(&g_selfSummary, 0, sizeof(g_selfSummary));
+    memset(g_ddhGlobal, 0, sizeof(g_ddhGlobal));
+    g_ddhGlobalCount = 0;
+    InterlockedExchange(&g_ddhDeferKind, 0);
+    g_ddhDeferText[0] = 0;
+}
 
-    if (InterlockedIncrement(&g_ddhHkToggleLogged) <= 40)
-        LogLine("热键：自动发送=%s（统计照常，%s）", now ? "开" : "关", now ? "死亡时会发结算" : "死亡时不再发");
+static void DdhDoCancel(void)
+{
+    const uint32_t oldUnit = g_ddhTrack.unit;
+    const uint32_t oldHits = g_ddhTrack.hits;
+    DdhClearDamageCache();
+
+    if (InterlockedIncrement(&g_ddhHkCancelLogged) <= 40)
+        LogLine("热键：Ctrl+Alt+S 已取消记录 0x%08X，清空 %u 次受击统计（下一次 R 可重新记录）",
+                oldUnit, (unsigned)oldHits);
 
     char msg[256] = { 0 };
-    if (now) DdhAppendLabel(msg, sizeof(msg), "【已开启】死亡结算会自动发送");
-    else     DdhAppendLabel(msg, sizeof(msg), "【已取消】死亡结算不再自动发送");
+    DdhAppendLabel(msg, sizeof(msg), "【已取消】已停止记录并清空伤害统计");
     DdhToast(msg);
 }
 
@@ -4286,7 +4361,7 @@ static void DdhDoQuery(void)
 static void DdhProcessPending(void)
 {
     if (InterlockedExchange(&g_ddhPendR, 0)) DdhDoRecord();
-    if (InterlockedExchange(&g_ddhPendS, 0)) DdhDoToggle();
+    if (InterlockedExchange(&g_ddhPendS, 0)) DdhDoCancel();
     if (InterlockedExchange(&g_ddhPendQ, 0)) DdhDoQuery();
 }
 
@@ -6045,6 +6120,26 @@ static int DdhMsgSelfTest(void)
         char labNone[8] = { 0 };
         DdhComposeLabel("", "", labNone, sizeof(labNone));
         DdhTestCheck(strcmp(labNone, "?") == 0, "没名字也没码时写 ?");
+    }
+
+    /* 9) 玩家昵称最多 4 个 Unicode 字符，超长追加 ".." */
+    {
+        char nick[64] = { 0 };
+        DdhNicknameDisplayText("高音王子", nick, sizeof(nick));
+        DdhTestCheck(strcmp(nick, "高音王子") == 0,
+                     "4 字昵称保持不变");
+
+        DdhNicknameDisplayText("高音王子超长", nick, sizeof(nick));
+        DdhTestDump("超长昵称", nick);
+        DdhTestCheck(strcmp(nick, "高音王子..") == 0,
+                     "超长昵称保留前 4 字并追加 ..");
+        DdhTestCheck(DdhUtf8Valid(nick),
+                     "超长昵称截断后仍是合法 UTF-8");
+
+        char tiny[5] = { 0 };
+        DdhNicknameDisplayText("abcdef", tiny, sizeof(tiny));
+        DdhTestCheck(strcmp(tiny, "ab..") == 0,
+                     "小缓冲按完整字符边界缩短并保留 ..");
     }
 
     DdhTestOut("\n%s（失�?%d 项）\n", g_testFail == 0 ? "== 自检通过 ==" : "== 自检失败 ==", g_testFail);
