@@ -13,7 +13,12 @@ internal sealed class DesktopWindow : Form
 {
     private const string AppHost = "ddh-desktop.local";
     private readonly DesktopRuntime _runtime = new();
-    private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
+    private readonly WebView2 _web = new()
+    {
+        Dock = DockStyle.Fill,
+        Visible = false,
+        DefaultBackgroundColor = Color.FromArgb(17, 18, 15),
+    };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
     private readonly JsonSerializerOptions _json = new()
     {
@@ -34,6 +39,7 @@ internal sealed class DesktopWindow : Form
         FormBorderStyle = FormBorderStyle.None;
         MinimumSize = new Size(980, 620);
         StartPosition = FormStartPosition.CenterScreen;
+        Opacity = 0.0;
         BackColor = Color.FromArgb(17, 18, 15);
         ForeColor = Color.Gainsboro;
         Controls.Add(_web);
@@ -120,6 +126,8 @@ internal sealed class DesktopWindow : Form
                     return;
                 }
                 Log.Write("Vue 桌面页面加载完成");
+                _web.Visible = true;
+                Opacity = 1.0;
                 _webReady = true;
                 QueueSnapshot();
                 PostWindowState();

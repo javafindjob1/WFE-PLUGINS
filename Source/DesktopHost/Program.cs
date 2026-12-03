@@ -9,6 +9,9 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        Environment.SetEnvironmentVariable(
+            "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
+            "FF11120F");
         Log.Init();
         ApplicationConfiguration.Initialize();
 

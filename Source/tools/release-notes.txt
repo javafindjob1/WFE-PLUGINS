@@ -9,6 +9,7 @@ ddh-hook-*.log；桌面异常改为直接弹窗提示。
 桌面程序 War3DeathSettlement.exe 已嵌入指定的 D 应用图标。
 桌面改为 ReadyToRun 多文件自包含发布，实测窗口出现时间中位数由约 1142 ms
 降至约 339 ms。Desktop 目录内的运行文件必须一起保留，不能只移动 EXE。
+WebView2 初始背景改为深色，并在首次导航完成前隐藏网页控件，消除启动白屏。
 
 运行前置条件：
   - Microsoft Edge WebView2 Runtime
