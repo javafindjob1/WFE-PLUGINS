@@ -3266,21 +3266,8 @@ static uint32_t DdhGetPlayerNative(void)
     return g_ddhNatPlayer;
 }
 
-static uint32_t g_ddhNatGetPlayerName = 0;
-static volatile LONG g_ddhPlayerNameTries = 0;
 static volatile LONG g_ddhPlayerNameReadLogged = 0;
 static volatile LONG g_ddhPlayerNameProbeLogged = 0;
-
-static uint32_t DdhGetPlayerNameNative(void)
-{
-    if (g_ddhNatGetPlayerName) return g_ddhNatGetPlayerName;
-    if (InterlockedIncrement(&g_ddhPlayerNameTries) > 16) return 0;
-    g_ddhNatGetPlayerName = FindNativeFunc("GetPlayerName");
-    if (g_ddhNatGetPlayerName)
-        LogLine("统计：GetPlayerName native 已定位（0x%08X）",
-                g_ddhNatGetPlayerName);
-    return g_ddhNatGetPlayerName;
-}
 
 static bool DdhNicknameCandidateText(uint32_t ptr, char* out, size_t cap)
 {
@@ -3321,193 +3308,31 @@ static bool DdhNicknameCandidateText(uint32_t ptr, char* out, size_t cap)
     return true;
 }
 
-/* GetPlayerName 的 native 返回值是 JASS 运行期字符串 id。
-   不能把 id 当成 string_fake 对象指针；应按 jass_vm_t::string_table
-   （VM+0x2874）的 0x10 字节条目找到字符串对象，再解 +0x08 -> +0x1C。 */
-static uint32_t DdhJassVmFromInstance(void)
-{
-    uint32_t vm = 0;
-    if (!g_modBase) return 0;
-    __try
-    {
-        typedef uint32_t (__fastcall* fn_gi_t)(uint32_t);
-        const uint32_t inst =
-            ((fn_gi_t)(uintptr_t)(g_modBase + 0x004EFB0u))(5);
-        const uint32_t vmArray = SafeU32(inst, 0x90u);
-        vm = SafeU32(vmArray, 4u);              /* get_jass_vm(1) */
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        vm = 0;
-    }
-    return vm;
-}
-
-static bool DdhRuntimeStringEntry(uint32_t vm, uint32_t id,
-                                  uint32_t* entryOut,
-                                  uint32_t* tableOut,
-                                  uint32_t* maxOut,
-                                  uint32_t* arrayOut)
-{
-    if (entryOut) *entryOut = 0;
-    if (tableOut) *tableOut = 0;
-    if (maxOut) *maxOut = 0;
-    if (arrayOut) *arrayOut = 0;
-    if (!vm || !id) return false;
-
-    const uint32_t table = SafeU32(vm, 0x2874u);
-    const uint32_t maxSize = table ? SafeU32(table, 4u) : 0;
-    const uint32_t array = table ? SafeU32(table, 8u) : 0;
-    if (tableOut) *tableOut = table;
-    if (maxOut) *maxOut = maxSize;
-    if (arrayOut) *arrayOut = array;
-    if (!array || id >= maxSize || id > (0xFFFFFFFFu - array) / 0x10u)
-        return false;
-
-    if (entryOut) *entryOut = array + id * 0x10u;
-    return true;
-}
-
-static bool DdhRuntimeStringEntryText(uint32_t entry, char* out, size_t cap)
-{
-    if (!entry) return false;
-
-    const uint32_t inner = SafeU32(entry, 8u);
-    const uint32_t nested = inner ? SafeU32(inner, 0x1Cu) : 0;
-    if (nested && DdhNicknameCandidateText(nested, out, cap))
-        return true;
-
-    const uint32_t direct = SafeU32(entry, 0x1Cu);
-    if (direct && DdhNicknameCandidateText(direct, out, cap))
-        return true;
-
-    const uint32_t child = SafeU32(entry, 0u);
-    const uint32_t childInner = child ? SafeU32(child, 8u) : 0;
-    const uint32_t childText = childInner ? SafeU32(childInner, 0x1Cu) : 0;
-    return childText && DdhNicknameCandidateText(childText, out, cap);
-}
-
-static bool DdhJassRuntimeStringText(uint32_t id, char* out, size_t cap,
-                                     int* source)
-{
-    if (source) *source = 0;
-    if (!id || !out || cap < 2 || !g_modBase) return false;
-
-    const uint32_t vm = DdhJassVmFromInstance();
-    uint32_t entry = 0;
-    if (!DdhRuntimeStringEntry(vm, id, &entry, NULL, NULL, NULL))
-        return false;
-    if (!DdhRuntimeStringEntryText(entry, out, cap))
-        return false;
-    if (source) *source = 1;
-    return true;
-}
-
 static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
 {
     if (!out || cap < 2) return false;
     out[0] = 0;
     if (owner < 0 || owner >= 24) return false;
 
-    const uint32_t playerFn = DdhGetPlayerNative();
-    const uint32_t nameFn = DdhGetPlayerNameNative();
-    if (!playerFn || !nameFn) return false;
+    const uint32_t ctx = SafeU32(g_modBase, DDH_RVA_CTX_GLOBAL);
+    const uint32_t player = ctx
+        ? SafeU32(ctx, 0x58u + 4u * (uint32_t)owner) : 0;
+    const uint32_t inner = SafeU32(player, 0x2Cu);
+    const uint32_t text = inner ? SafeU32(inner, 0x1Cu) : 0;
 
-    uint32_t player = 0;
-    uint32_t nameValue = 0;
-    __try
+    if (player && text && DdhNicknameCandidateText(text, out, cap))
     {
-        player = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)playerFn)(
-            (uint32_t)owner);
-        if (player)
-            nameValue = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)nameFn)(
-                player);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        nameValue = 0;
-    }
-    if (!player || !nameValue)
-    {
-        if (InterlockedIncrement(&g_ddhPlayerNameProbeLogged) <= 24)
-            LogLine("统计：昵称探针 owner=%d Player()=0x%08X "
-                    "GetPlayerName()=0x%08X（native 未返回句柄/字符串）",
-                    owner, player, nameValue);
-        return false;
+        if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
+            LogLine("统计：昵称 owner=%d CPlayer=0x%08X "
+                    "name=0x%08X -> \"%s\"",
+                    owner, player, text, out);
+        return true;
     }
 
     if (InterlockedIncrement(&g_ddhPlayerNameProbeLogged) <= 24)
-        LogLine("统计：昵称探针 owner=%d Player()=0x%08X "
-                "GetPlayerName()=0x%08X",
-                owner, player, nameValue);
-
-    int runtimeSource = 0;
-    if (nameValue < 0x100000u &&
-        DdhJassRuntimeStringText(nameValue, out, cap, &runtimeSource))
-    {
-        if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
-            LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
-                    "运行期字符串表[%s] -> \"%s\"",
-                    owner, player, nameValue,
-                    runtimeSource == 1 ? "get_jass_vm" : "unknown", out);
-        return true;
-    }
-
-    if (DdhNicknameCandidateText(nameValue, out, cap))
-    {
-        if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
-            LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
-                    "对象指针 -> \"%s\"",
-                    owner, player, nameValue, out);
-        return true;
-    }
-
-    static const uint32_t offsets[] = { 0, 4, 8, 12, 16, 20, 24, 28 };
-    for (uint32_t offset : offsets)
-    {
-        const uint32_t candidate = SafeU32(nameValue, offset);
-        if (!candidate)
-            continue;
-        if (DdhNicknameCandidateText(candidate, out, cap))
-        {
-            if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
-                LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
-                        "对象字段 +0x%X -> \"%s\"",
-                        owner, player, nameValue, offset, out);
-            return true;
-        }
-    }
-
-    const uint32_t inner = SafeU32(nameValue, 8u);
-    if (!inner)
-        return false;
-
-    for (uint32_t offset : offsets)
-    {
-        const uint32_t candidate = SafeU32(inner, offset);
-        if (!candidate)
-            continue;
-        if (DdhNicknameCandidateText(candidate, out, cap))
-        {
-            if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
-                LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
-                        "对象链 +0x08/+0x%X -> \"%s\"",
-                        owner, player, nameValue, offset, out);
-            return true;
-        }
-    }
-
-    if (nameValue < 0x100000u &&
-        InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
-    {
-        const uint32_t vm = DdhJassVmFromInstance();
-        uint32_t entry = 0, table = 0, maxSize = 0, array = 0;
-        DdhRuntimeStringEntry(vm, nameValue, &entry, &table, &maxSize, &array);
-        LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
-                "运行期字符串表未命中；VM=0x%08X table=0x%08X "
-                "max=%u array=0x%08X entry=0x%08X",
-                owner, player, nameValue, vm, table, maxSize, array, entry);
-    }
+        LogLine("统计：昵称探针 owner=%d CPlayer=0x%08X "
+                "inner=0x%08X text=0x%08X（内存读取未命中）",
+                owner, player, inner, text);
     return false;
 }
 
