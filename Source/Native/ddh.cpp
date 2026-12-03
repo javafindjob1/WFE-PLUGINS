@@ -2477,8 +2477,9 @@ static int32_t         g_ddhCursorRaisedLevel = 0;
 
 struct DdhSrcStat
 {
-    uint32_t source;    /* 来源单位对象指针（码相同就合并，指针只留第一个） */
-    uint32_t code;      /* 来源类型�?*/
+    uint32_t source;    /* 来源单位对象指针 */
+    uint32_t code;      /* 来源类型码 */
+    int32_t  owner;     /* 来源所属玩家槽位（0 基；-1 = 未知） */
     uint32_t hits;
     float    maxHit;
     double   raw, engine, map, net;
@@ -2949,20 +2950,46 @@ static void DdhStripCodeSuffix(const char* label, char* out, size_t cap)
      Σ净掉血 <= 0（这条结算没有可信血量）时退回“原始伤害”口径，免得整段�?0%�?
    只拼“项”的部分（不含【伤害】标签），项之间一个空格�?
    返回写进去的项数�? = 没有可显示的来源，调用方就别打【伤害】段了）�?*/
-/* 魔兽标准 24 个玩家颜色槽位。source = 0x100 + 0-based owner slot。 */
-static const char* DdhPlayerColorTag(uint32_t source)
+static double DdhSourceValue(const DdhSrcStat* s, bool useNet)
 {
-    static const char* const kColors[24] = {
-        "|cffff0303", "|cff0042ff", "|cff1ce6b9", "|cff540081",
-        "|cfffebf0d", "|cfffe8a0e", "|cff20c000", "|cffe55bb0",
-        "|cff959697", "|cff7ebff1", "|cff106246", "|cff4e2a04",
-        "|cff9b0000", "|cff0000c3", "|cff00eaff", "|cffbe00ff",
-        "|cffebe900", "|cffffa64f", "|cff00ff00", "|cffdd00ff",
-        "|cff6b6b6b", "|cffece6d5", "|cff00781c", "|cffa46f33"
-    };
-    if (source >= 0x100u && source < 0x100u + 24u)
-        return kColors[source - 0x100u];
-    return "|cff959697";
+    return useNet ? s->net : s->raw;
+}
+
+static void DdhPlayerNameCached(int32_t owner, char* out, size_t cap);
+
+static int DdhDistinctOwnerCount(const DdhSrcStat* src, uint32_t n,
+                                 bool useNet)
+{
+    int owners[25] = { 0 };
+    int count = 0;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        if (DdhSourceValue(&src[i], useNet) <= 0.01) continue;
+        const int owner = src[i].owner;
+        if (owner < -1 || owner >= 24) continue;
+        const int slot = owner + 1;
+        bool found = false;
+        for (int k = 0; k < count; ++k)
+            if (owners[k] == slot) { found = true; break; }
+        if (!found) owners[count++] = slot;
+    }
+    return count;
+}
+
+static void DdhAppendShareItem(const char* name, double value, double denom,
+                               char* out, size_t outCap, int* used)
+{
+    double pct = value * 100.0 / denom;
+    pct = floor(pct * 10.0 + 0.5) / 10.0;
+    if (pct < 0.1) pct = 0.1;
+    if (pct > 100.0) pct = 100.0;
+
+    char num[16] = { 0 };
+    DdhSprintf(num, sizeof(num), "%.1f%%", pct);
+    if (*used) DdhAppendRaw(out, outCap, " ");
+    DdhAppendUnitName(out, outCap, name && name[0] ? name : "?");
+    DdhAppendRaw(out, outCap, num);
+    (*used)++;
 }
 
 static int DdhBuildShareItems(const DdhSrcStat* src, uint32_t n, double totalNet, double totalRaw,
@@ -2991,29 +3018,63 @@ static int DdhBuildShareItems(const DdhSrcStat* src, uint32_t n, double totalNet
     }
 
     int used = 0;
-    for (uint32_t k = 0; k < n && used < maxItems; k++)
+    const int ownerCount = DdhDistinctOwnerCount(src, n, useNet);
+    if (ownerCount <= 1)
     {
-        const DdhSrcStat* s = &src[idx[k]];
-        const double v = useNet ? s->net : s->raw;
-        if (v <= 0.01) continue;                       /* 0% 的来源不浪费聊天长度 */
-        double pct = v * 100.0 / denom;
-        pct = floor(pct * 10.0 + 0.5) / 10.0;          /* 四舍五入�?0.1 */
-        if (pct < 0.1) pct = 0.1;                      /* 有伤害就别显示成 0.0% */
-        if (pct > 100.0) pct = 100.0;
+        /* 只有一个玩家：展开成每个来源单位。 */
+        for (uint32_t k = 0; k < n && used < maxItems; ++k)
+        {
+            const DdhSrcStat* s = &src[idx[k]];
+            const double value = DdhSourceValue(s, useNet);
+            if (value <= 0.01) continue;
 
-        char label[96]    = { 0 };
-        char nameOnly[96] = { 0 };
-        char num[16]      = { 0 };
-        DdhLabelOf(s->label, s->code, s->source, label, sizeof(label));
-        DdhStripCodeSuffix(label, nameOnly, sizeof(nameOnly));
-        DdhSprintf(num, sizeof(num), "%.1f%%", pct);
+            char label[96] = { 0 };
+            char nameOnly[96] = { 0 };
+            DdhLabelOf(s->label, s->code, s->source, label, sizeof(label));
+            DdhStripCodeSuffix(label, nameOnly, sizeof(nameOnly));
+            DdhAppendShareItem(nameOnly, value, denom, out, outCap, &used);
+        }
+        return used;
+    }
 
-        if (used) DdhAppendRaw(out, outCap, " ");
-        DdhAppendRaw(out, outCap, DdhPlayerColorTag(s->source));
-        DdhAppendUnitName(out, outCap, nameOnly);      /* 名字：引擎原字节直接�?*/
-        DdhAppendRaw(out, outCap, "|r");
-        DdhAppendRaw(out, outCap, num);
-        used++;
+    /* 多个玩家：先按所属玩家合并，再按占比排序。 */
+    struct OwnerSum
+    {
+        int32_t owner;
+        double value;
+    } sums[25];
+    int sumCount = 0;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const DdhSrcStat* s = &src[i];
+        const double value = DdhSourceValue(s, useNet);
+        if (value <= 0.01) continue;
+        int pos = -1;
+        for (int k = 0; k < sumCount; ++k)
+            if (sums[k].owner == s->owner) { pos = k; break; }
+        if (pos < 0)
+        {
+            pos = sumCount++;
+            sums[pos].owner = s->owner;
+            sums[pos].value = 0.0;
+        }
+        sums[pos].value += value;
+    }
+    for (int i = 0; i < sumCount; ++i)
+        for (int j = i + 1; j < sumCount; ++j)
+            if (sums[j].value > sums[i].value)
+            {
+                const OwnerSum tmp = sums[i];
+                sums[i] = sums[j];
+                sums[j] = tmp;
+            }
+    for (int k = 0; k < sumCount && used < maxItems; ++k)
+    {
+        if (sums[k].value <= 0.01) continue;
+        char playerName[96] = { 0 };
+        DdhPlayerNameCached(sums[k].owner, playerName, sizeof(playerName));
+        DdhAppendShareItem(playerName, sums[k].value, denom,
+                           out, outCap, &used);
     }
     return used;
 }
@@ -3031,11 +3092,15 @@ static void DdhBuildTrackText(char* out, size_t cap, int isDeath)
     if (!out || cap < 2) return;
     out[0] = 0;
 
+    const bool useNet = g_ddhTrack.net > 0.01;
+    const int ownerCount = DdhDistinctOwnerCount(
+        g_ddhTrack.src, g_ddhTrack.srcCount, useNet);
     int maxSrc = (int)g_ddhTrack.srcCount;
-    if (maxSrc > DDH_SHARE_TOP) maxSrc = DDH_SHARE_TOP;
+    if (ownerCount > 1 && maxSrc > DDH_SHARE_TOP)
+        maxSrc = DDH_SHARE_TOP;
 
-    char items[320] = { 0 };
-    char tmp[512]   = { 0 };
+    char items[640] = { 0 };
+    char tmp[768]   = { 0 };
     for (int src = maxSrc; src >= 1; src--)
     {
         /* 每试一版都重算“名字走了哪条路”，让日志里的数字只反映最终这一�?*/
@@ -3716,6 +3781,7 @@ static DdhSrcStat* DdhSelfSummarySource(const DdhEvent* e)
     memset(s, 0, sizeof(*s));
     s->source = e->source;
     s->code = e->sourceCode;
+    s->owner = e->sourceOwner;
     DdhUnitLabelSafe(e->source, e->sourceCode, s->label, sizeof(s->label));
     return s;
 }
@@ -4043,28 +4109,28 @@ static void DdhTrackEvent(const DdhEvent* e)
         g_ddhTrack.net += net;
         if (hit > (double)g_ddhTrack.maxHit) g_ddhTrack.maxHit = (float)hit;
 
-        const uint32_t key = e->sourceOwner >= 0
-            ? 0x100u + (uint32_t)e->sourceOwner : 0xFFFFFFFFu;
+        const uint32_t key = e->source ? e->source : e->sourceCode;
         DdhSrcStat* s = NULL;
         for (uint32_t i = 0; i < g_ddhTrack.srcCount; i++)
         {
             const DdhSrcStat* cur = &g_ddhTrack.src[i];
-            const uint32_t curKey = cur->code ? cur->code : cur->source;
+            const uint32_t curKey = cur->source ? cur->source : cur->code;
             if (curKey == key) { s = &g_ddhTrack.src[i]; break; }
         }
         if (!s && g_ddhTrack.srcCount < DDH_SRC_MAX)
         {
             s = &g_ddhTrack.src[g_ddhTrack.srcCount++];
-            s->source  = e->sourceOwner >= 0
-                ? 0x100u + (uint32_t)e->sourceOwner : 0xFFFFFFFFu;
-            s->code    = 0;
+            s->source  = e->source;
+            s->code    = e->sourceCode;
+            s->owner   = e->sourceOwner;
             s->hits    = 0;
             s->maxHit  = 0.0f;
             s->raw     = 0.0;
             s->engine  = 0.0;
             s->map     = 0.0;
             s->net     = 0.0;
-            DdhPlayerNameCached(e->sourceOwner, s->label, sizeof(s->label));
+            DdhUnitLabelSafe(e->source, e->sourceCode,
+                             s->label, sizeof(s->label));
         }
         if (s)
         {
