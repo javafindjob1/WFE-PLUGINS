@@ -3266,7 +3266,6 @@ static uint32_t DdhGetPlayerNative(void)
     return g_ddhNatPlayer;
 }
 
-static const char* DdhJassStr(const void* h);
 static uint32_t g_ddhNatGetPlayerName = 0;
 static volatile LONG g_ddhPlayerNameTries = 0;
 
@@ -3279,6 +3278,38 @@ static uint32_t DdhGetPlayerNameNative(void)
         LogLine("统计：GetPlayerName native 已定位（0x%08X）",
                 g_ddhNatGetPlayerName);
     return g_ddhNatGetPlayerName;
+}
+
+static bool DdhNicknameCandidateText(uint32_t ptr, char* out, size_t cap)
+{
+    if (!out || cap < 2) return false;
+    out[0] = 0;
+    if (ptr < 0x10000u || ptr > 0x7FFFFFFFu) return false;
+
+    char copied[192] = { 0 };
+    __try
+    {
+        for (size_t i = 0; i + 1 < sizeof(copied) && i + 1 < cap; ++i)
+        {
+            const unsigned char c = *(const unsigned char*)(uintptr_t)(ptr + (uint32_t)i);
+            if (c == 0) break;
+            if (c < 0x20u) return false;
+            copied[i] = (char)c;
+            copied[i + 1] = 0;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+    if (!copied[0] || strlen(copied) > 96u || !DdhUtf8Valid(copied))
+        return false;
+
+    char cleaned[192] = { 0 };
+    DdhCleanName(copied, cleaned, sizeof(cleaned));
+    if (!cleaned[0] || strlen(cleaned) > 63u) return false;
+    strncpy_s(out, cap, cleaned, _TRUNCATE);
+    return true;
 }
 
 static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
@@ -3307,25 +3338,32 @@ static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
     }
     if (!nameHandle) return false;
 
-    const char* raw = DdhJassStr((const void*)(uintptr_t)nameHandle);
-    if (!raw) return false;
+    if (DdhNicknameCandidateText(nameHandle, out, cap))
+        return true;
 
-    char copied[192] = { 0 };
-    __try
+    static const uint32_t offsets[] = { 0, 4, 8, 12, 16, 20, 24, 28 };
+    for (uint32_t offset : offsets)
     {
-        strncpy_s(copied, sizeof(copied), raw, _TRUNCATE);
+        const uint32_t candidate = SafeU32(nameHandle, offset);
+        if (!candidate)
+            continue;
+        if (DdhNicknameCandidateText(candidate, out, cap))
+            return true;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        copied[0] = 0;
-    }
-    if (!copied[0]) return false;
 
-    char cleaned[192] = { 0 };
-    DdhCleanName(copied, cleaned, sizeof(cleaned));
-    if (!cleaned[0]) return false;
-    DdhUtf8SafeCopy(out, cap, cleaned, cap - 1);
-    return out[0] != 0;
+    const uint32_t inner = SafeU32(nameHandle, 8u);
+    if (!inner)
+        return false;
+
+    for (uint32_t offset : offsets)
+    {
+        const uint32_t candidate = SafeU32(inner, offset);
+        if (!candidate)
+            continue;
+        if (DdhNicknameCandidateText(candidate, out, cap))
+            return true;
+    }
+    return false;
 }
 
 static void DdhCachePlayerNames(void)
