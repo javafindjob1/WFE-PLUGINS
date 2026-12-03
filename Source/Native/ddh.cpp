@@ -3268,6 +3268,7 @@ static uint32_t DdhGetPlayerNative(void)
 
 static uint32_t g_ddhNatGetPlayerName = 0;
 static volatile LONG g_ddhPlayerNameTries = 0;
+static volatile LONG g_ddhPlayerNameReadLogged = 0;
 
 static uint32_t DdhGetPlayerNameNative(void)
 {
@@ -3302,14 +3303,41 @@ static bool DdhNicknameCandidateText(uint32_t ptr, char* out, size_t cap)
     {
         return false;
     }
-    if (!copied[0] || strlen(copied) > 96u || !DdhUtf8Valid(copied))
+    if (!copied[0] || strlen(copied) > 96u)
+        return false;
+
+    char normalized[192] = { 0 };
+    if (DdhUtf8Valid(copied))
+        strncpy_s(normalized, sizeof(normalized), copied, _TRUNCATE);
+    else if (!DdhGbkToUtf8(copied, normalized, sizeof(normalized)) ||
+             !DdhUtf8Valid(normalized))
         return false;
 
     char cleaned[192] = { 0 };
-    DdhCleanName(copied, cleaned, sizeof(cleaned));
+    DdhCleanName(normalized, cleaned, sizeof(cleaned));
     if (!cleaned[0] || strlen(cleaned) > 63u) return false;
     strncpy_s(out, cap, cleaned, _TRUNCATE);
     return true;
+}
+
+/* GetPlayerName 的 native 返回值是 JASS 运行期字符串 id。
+   不能把 id 当成 string_fake 对象指针；应按 jass_vm_t::string_table
+   （VM+0x2874）的 0x10 字节条目找到字符串对象，再解 +0x08 -> +0x1C。 */
+static bool DdhJassRuntimeStringText(uint32_t id, char* out, size_t cap)
+{
+    if (!id || !out || cap < 2 || !g_modBase) return false;
+
+    const uint32_t vm = SafeU32(g_modBase, DDH_RVA_CTX_GLOBAL);
+    const uint32_t table = vm ? SafeU32(vm, 0x2874u) : 0;
+    const uint32_t maxSize = table ? SafeU32(table, 4u) : 0;
+    const uint32_t array = table ? SafeU32(table, 8u) : 0;
+    if (!array || id >= maxSize || id > (0xFFFFFFFFu - array) / 0x10u)
+        return false;
+
+    const uint32_t entry = array + id * 0x10u;
+    const uint32_t inner = SafeU32(entry, 8u);
+    const uint32_t text = inner ? SafeU32(inner, 0x1Cu) : 0;
+    return text && DdhNicknameCandidateText(text, out, cap);
 }
 
 static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
@@ -3323,35 +3351,56 @@ static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
     if (!playerFn || !nameFn) return false;
 
     uint32_t player = 0;
-    uint32_t nameHandle = 0;
+    uint32_t nameValue = 0;
     __try
     {
         player = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)playerFn)(
             (uint32_t)owner);
         if (player)
-            nameHandle = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)nameFn)(
+            nameValue = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)nameFn)(
                 player);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        nameHandle = 0;
+        nameValue = 0;
     }
-    if (!nameHandle) return false;
+    if (!nameValue) return false;
 
-    if (DdhNicknameCandidateText(nameHandle, out, cap))
+    if (nameValue < 0x100000u && DdhJassRuntimeStringText(nameValue, out, cap))
+    {
+        if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
+            LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
+                    "运行期字符串表 -> \"%s\"",
+                    owner, player, nameValue, out);
         return true;
+    }
+
+    if (DdhNicknameCandidateText(nameValue, out, cap))
+    {
+        if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
+            LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
+                    "对象指针 -> \"%s\"",
+                    owner, player, nameValue, out);
+        return true;
+    }
 
     static const uint32_t offsets[] = { 0, 4, 8, 12, 16, 20, 24, 28 };
     for (uint32_t offset : offsets)
     {
-        const uint32_t candidate = SafeU32(nameHandle, offset);
+        const uint32_t candidate = SafeU32(nameValue, offset);
         if (!candidate)
             continue;
         if (DdhNicknameCandidateText(candidate, out, cap))
+        {
+            if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
+                LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
+                        "对象字段 +0x%X -> \"%s\"",
+                        owner, player, nameValue, offset, out);
             return true;
+        }
     }
 
-    const uint32_t inner = SafeU32(nameHandle, 8u);
+    const uint32_t inner = SafeU32(nameValue, 8u);
     if (!inner)
         return false;
 
@@ -3361,8 +3410,20 @@ static bool DdhReadPlayerNickname(int32_t owner, char* out, size_t cap)
         if (!candidate)
             continue;
         if (DdhNicknameCandidateText(candidate, out, cap))
+        {
+            if (InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
+                LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
+                        "对象链 +0x08/+0x%X -> \"%s\"",
+                        owner, player, nameValue, offset, out);
             return true;
+        }
     }
+
+    if (nameValue < 0x100000u &&
+        InterlockedIncrement(&g_ddhPlayerNameReadLogged) <= 24)
+        LogLine("统计：昵称 owner=%d player=0x%08X value=0x%08X "
+                "运行期字符串表未命中",
+                owner, player, nameValue);
     return false;
 }
 
