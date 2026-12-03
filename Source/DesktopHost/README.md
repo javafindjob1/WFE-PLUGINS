@@ -58,4 +58,3 @@ Game\
 1. 通过 WFE 启动魔兽并进入地图，由 WFE 加载 `Game\WFE-Libraries\UDamageWatcher.dll`。
 2. 运行 `Desktop\War3DeathSettlement.exe`。
 3. 桌面程序只读取 ddh 写入的 SQLite，不注入游戏，也不请求 CUnit 属性。
-
