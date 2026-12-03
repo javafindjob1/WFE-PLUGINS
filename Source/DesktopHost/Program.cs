@@ -9,10 +9,7 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        Log.Init(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "War3DeathSettlement",
-            "logs"));
+        Log.Init();
         ApplicationConfiguration.Initialize();
 
         _singleInstance = new Mutex(
@@ -34,7 +31,7 @@ internal static class Program
         {
             Log.Error("Vue 桌面壳界面异常：" + e.Exception);
             MessageBox.Show(
-                "界面发生错误，详情已写入日志。\n\n" + e.Exception.Message,
+                "界面发生错误。\n\n" + e.Exception.Message,
                 "War3DeathSettlement",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);

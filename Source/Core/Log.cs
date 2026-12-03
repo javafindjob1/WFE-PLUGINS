@@ -3,12 +3,12 @@ using System.Text;
 namespace War3DeathSettlement.Core;
 
 /// <summary>
-/// 极简日志器：写文件 + 保留内存尾巴（给界面“诊断”页用）。
-/// 文件放在 exe 同目录的 logs\ 下，UTF-8。
+/// 极简诊断器。2.0.1 生产版禁止写入运行期日志文件。
 /// </summary>
 public static class Log
 {
     private static readonly object Gate = new();
+    private static readonly bool RuntimeLoggingEnabled = false;
     private static readonly Queue<string> Tail = new();
     private static string _path = "";
     private const int TailMax = 2000;
@@ -19,6 +19,11 @@ public static class Log
 
     public static void Init(string? dir = null)
     {
+        if (!RuntimeLoggingEnabled)
+        {
+            _path = "";
+            return;
+        }
         try
         {
             /* 统一日志目录：%LOCALAPPDATA%\War3DeathSettlement\logs（ddh 插件也写这里）
@@ -49,6 +54,7 @@ public static class Log
 
     public static void Write(string message)
     {
+        if (!RuntimeLoggingEnabled) return;
         // 统一兜底：日志里不要绝对路径（异常消息里夹带的也一起去掉）。
         // 控制台/诊断报告/错误提示不走这里，仍然保留绝对路径给用户复制。
         message = Relative(message);

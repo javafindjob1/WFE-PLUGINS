@@ -96,7 +96,8 @@ internal sealed class DesktopWindow : Form
 
             var options = new CoreWebView2EnvironmentOptions(
                 "--disable-backgrounding-occluded-windows " +
-                "--disable-renderer-backgrounding");
+                "--disable-renderer-backgrounding " +
+                "--disable-logging --log-level=3 --disable-breakpad");
             CoreWebView2Environment env =
                 await CoreWebView2Environment.CreateAsync(null, data, options);
             await _web.EnsureCoreWebView2Async(env);

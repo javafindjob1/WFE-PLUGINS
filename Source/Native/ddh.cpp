@@ -293,36 +293,15 @@ static LARGE_INTEGER g_qpcStart[DDH_MAXDEPTH];
 static volatile LONG g_hpLogCount = 0;
 static bool           g_namesEnabled = true;   /* 查单位名（失败会自动退回类型码�?*/
 
-static int            g_logEnabled = 0;   /* 1 = 写日志（发布包默认关闭，放 ddh_log.on 打开） */
+static int            g_logEnabled = 0;   /* 2.0.1 起生产版固定为 0 */
 static char           g_logPath[MAX_PATH];
 
 static void LogLine(const char* fmt, ...);
 
 static void LogLine(const char* fmt, ...)
 {
-    if (!g_logEnabled) return;
-    if (g_logPath[0] == 0) return;
-    /* 用 CreateFile 显式带 FILE_SHARE_READ|WRITE：外部工具可在游戏运行时读取日志，
-       否则 fopen 的独占句柄会让 PowerShell 读不到（之前就是这个问题）。 */
-    HANDLE h = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
-
-    char buf[2048];
-    SYSTEMTIME st; GetLocalTime(&st);
-    int n = _snprintf_s(buf, sizeof(buf), _TRUNCATE, "[%02d:%02d:%02d.%03d] ",
-                        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-    if (n < 0) n = 0;
-    va_list ap; va_start(ap, fmt);
-    int m = _vsnprintf_s(buf + n, sizeof(buf) - n, _TRUNCATE, fmt, ap);
-    va_end(ap);
-    if (m < 0) m = 0;
-    n += m;
-    if (n < (int)sizeof(buf) - 2) { buf[n++] = '\r'; buf[n++] = '\n'; }
-
-    DWORD written = 0;
-    WriteFile(h, buf, (DWORD)n, &written, NULL);
-    CloseHandle(h);
+    /* 2.0.1 生产版禁止运行期日志。 */
+    (void)fmt;
 }
 
 
@@ -5513,24 +5492,8 @@ static bool DdhDamageHookDisabledByFlag()
 
 static void DdhWriteHookStatus(uint32_t attempt, bool ok)
 {
-    char base[MAX_PATH] = { 0 };
-    if (GetEnvironmentVariableA("LOCALAPPDATA", base, (DWORD)sizeof(base)) == 0 || !base[0])
-        GetTempPathA((DWORD)sizeof(base), base);
-
-    char dir[MAX_PATH] = { 0 };
-    DdhSprintf(dir, sizeof(dir), "%s\\War3DeathSettlement", base);
-    CreateDirectoryA(dir, NULL);
-    DdhSprintf(dir, sizeof(dir), "%s\\War3DeathSettlement\\logs", base);
-    CreateDirectoryA(dir, NULL);
-
-    char path[MAX_PATH] = { 0 };
-    DdhSprintf(path, sizeof(path), "%s\\ddh-hook-%lu.log", dir, GetCurrentProcessId());
-    FILE* f = NULL;
-    if (fopen_s(&f, path, "w") != 0 || !f) return;
-    fprintf(f, "pid=%lu\nattempt=%lu\nok=%d\nlast_error=%s\ngame_dll_base=0x%08X\nhook_rva=0x%X\nknown_rva_bytes=%s\n",
-            GetCurrentProcessId(), attempt, ok ? 1 : 0, g_hookLastError,
-            (unsigned)g_modBase, g_foundRva, g_hookKnownBytes);
-    fclose(f);
+    (void)attempt;
+    (void)ok;
 }
 
 static DWORD WINAPI DdhHookInstallThread(LPVOID)
@@ -5588,54 +5551,8 @@ static void DdhCleanupOldLogs(const char* dir, int days)
 static void SetupShared()
 {
     DWORD pid = GetCurrentProcessId();
-    /* 日志放哪：① �?ddh.dll 同目录（最常见、肯定可写、也最好找�?
-                 �?C:\ddh-<pid>.log（老版本位置，兼容既有说明/习惯�?
-                 �?%TEMP%\ddh-<pid>.log（兜底）
-       选第一�?*真的能写**的。注意别只写�?C:\：普通权限的游戏写不了根目录�?
-       以前就是静默失败 �?日志凭空消失�?*/
-    {
-        char dllPath[MAX_PATH] = { 0 };
-        if (g_self && GetModuleFileNameA(g_self, dllPath, MAX_PATH) > 0)
-        {
-            char* slash = strrchr(dllPath, '\\');
-            if (slash) { slash[1] = 0; strcat_s(dllPath, "ddh_log.on"); g_logEnabled = (GetFileAttributesA(dllPath) != INVALID_FILE_ATTRIBUTES) ? 1 : 0; }
-        }
-    }
-
-    bool logOk = false;
-    if (!g_logEnabled) { g_logPath[0] = 0; logOk = true; }   /* 发布包：不建日志文件 */
-    /* 统一日志目录：%LOCALAPPDATA%\War3DeathSettlement\logs（C# 前端同目录） */
-    {
-        char appdata[MAX_PATH] = { 0 };
-        if (GetEnvironmentVariableA("LOCALAPPDATA", appdata, MAX_PATH) > 0)
-        {
-            char dir[MAX_PATH] = { 0 };
-            DdhSprintf(dir, sizeof(dir), "%s\\War3DeathSettlement", appdata);
-            CreateDirectoryA(dir, NULL);
-            DdhSprintf(dir, sizeof(dir), "%s\\War3DeathSettlement\\logs", appdata);
-            CreateDirectoryA(dir, NULL);
-            DdhSprintf(g_logPath, sizeof(g_logPath), "%s\\ddh-%lu.log", dir, pid);
-            FILE* t = NULL;
-            if (fopen_s(&t, g_logPath, "a") == 0 && t) { fclose(t); logOk = true; }
-            if (logOk) DdhCleanupOldLogs(dir, 2);
-        }
-    }
-    if (!logOk)
-    {
-        DdhSprintf(g_logPath, sizeof(g_logPath), "C:\\ddh-%lu.log", pid);
-        FILE* t = NULL;
-        if (fopen_s(&t, g_logPath, "a") == 0 && t) { fclose(t); logOk = true; }
-    }
-    if (!logOk)
-    {
-        char tmp[MAX_PATH] = { 0 };
-        if (GetTempPathA(sizeof(tmp), tmp) > 0)
-        {
-            DdhSprintf(g_logPath, sizeof(g_logPath), "%sddh-%lu.log", tmp, pid);
-            FILE* t = NULL;
-            if (fopen_s(&t, g_logPath, "a") == 0 && t) { fclose(t); logOk = true; }
-        }
-    }
+    g_logEnabled = 0;
+    g_logPath[0] = 0;
 
     QueryPerformanceFrequency(&g_qpcFreq);
     g_shm = &g_localRing;

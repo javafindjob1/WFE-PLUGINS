@@ -91,7 +91,7 @@ internal sealed class DesktopRuntime : IDisposable
         return new DesktopState
         {
             Mode = mode,
-            AppVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.0.0",
+            AppVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "2.0.1",
             BuildTime = BuildTime(),
             Connected = hasSession,
             Ready = hasSession,
