@@ -55,15 +55,26 @@ if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot 'Native\UDamageWatcher.d
 }
 
 Write-Host '== publish desktop ==' -ForegroundColor Cyan
-dotnet publish (Join-Path $sourceRoot 'DesktopHost\War3DeathSettlement.Desktop.csproj') `
-    -c Release -r win-x64 --self-contained true `
-    -o $desktopDir `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=false `
-    --nologo `
-    --source $NuGetSource
-if ($LASTEXITCODE -ne 0) { throw "Desktop publish failed ($LASTEXITCODE)" }
+$publishOk = $false
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+    dotnet publish (Join-Path $sourceRoot 'DesktopHost\War3DeathSettlement.Desktop.csproj') `
+        -c Release -r win-x64 --self-contained true `
+        -o $desktopDir `
+        -p:PublishSingleFile=false `
+        -p:PublishReadyToRun=true `
+        -p:UseSharedCompilation=false `
+        --nologo `
+        --source $NuGetSource
+    if ($LASTEXITCODE -eq 0) {
+        $publishOk = $true
+        break
+    }
+    if ($attempt -lt 3) {
+        Write-Host "Desktop publish retry $($attempt + 1)/3 after temporary file lock..." -ForegroundColor Yellow
+        Start-Sleep -Seconds 2
+    }
+}
+if (-not $publishOk) { throw 'Desktop publish failed after 3 attempts' }
 
 Write-Host '== collect game files ==' -ForegroundColor Cyan
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'Native\UDamageWatcher.dll') -Destination $wfeDir -Force

@@ -11,7 +11,7 @@ SQLite；桌面程序只读取 SQLite，提供死亡结算、伤害事件、战�
 | --- | --- |
 | `Source/` | 正式源码、构建工具和项目说明 |
 | `Source/Native/` | 游戏内原生采集模块和伤害钩子 |
-| `Source/DesktopHost/` | 单文件桌面程序 |
+| `Source/DesktopHost/` | ReadyToRun 多文件桌面程序 |
 | `Source/web/` | Vue 3 页面源码 |
 | `Source/tools/` | 部署、安装和发布脚本 |
 | `TempAnalysis/` | 逆向、探针、截图、提取数据和一次性验证产物 |
@@ -41,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 
 1. 安装前端依赖并构建 Vue 页面。
 2. 从 `Source/Native` 重新编译 `UDamageWatcher.dll`。
-3. 发布 .NET 10 自包含、单文件桌面程序。
+3. 发布 .NET 10 自包含、ReadyToRun 多文件桌面程序。
 4. 将完整发布包写入仓库根目录 `release/`。
 
 最终用户不需要安装 .NET，但桌面页面需要 Microsoft Edge WebView2 Runtime。
