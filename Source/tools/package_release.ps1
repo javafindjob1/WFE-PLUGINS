@@ -19,6 +19,18 @@ $zipPath = Join-Path $OutputRoot ($packageName + '.zip')
 if (Test-Path -LiteralPath $packageDir) { throw "Package directory already exists: $packageDir" }
 if (Test-Path -LiteralPath $zipPath) { throw "Package zip already exists: $zipPath" }
 
+function Get-FileSha256WithRetry([string]$Path) {
+    for ($attempt = 1; $attempt -le 20; $attempt++) {
+        try {
+            return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        }
+        catch {
+            if ($attempt -eq 20) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
 $desktopDir = Join-Path $packageDir 'Desktop'
 $gameDir = Join-Path $packageDir 'Game'
 $wfeDir = Join-Path $gameDir 'WFE-Libraries'
@@ -112,14 +124,26 @@ $hashLines = Get-ChildItem -Path $packageDir -Recurse -File |
     Sort-Object FullName |
     ForEach-Object {
         $relative = $_.FullName.Substring($packageDir.Length + 1).Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = Get-FileSha256WithRetry $_.FullName
         "$hash  $relative"
     }
 [IO.File]::WriteAllLines($hashFile, $hashLines, (New-Object Text.UTF8Encoding($false)))
 
 Write-Host '== zip ==' -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
-Compress-Archive -Path $packageDir -DestinationPath $zipPath -CompressionLevel Optimal
+for ($attempt = 1; $attempt -le 20; $attempt++) {
+    try {
+        Compress-Archive -Path $packageDir -DestinationPath $zipPath -CompressionLevel Optimal -ErrorAction Stop
+        break
+    }
+    catch {
+        if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+        }
+        if ($attempt -eq 20) { throw }
+        Start-Sleep -Milliseconds 250
+    }
+}
 
 Write-Host ''
 Write-Host "PACKAGE_DIR=$packageDir" -ForegroundColor Green
