@@ -64,9 +64,6 @@ internal sealed class StartupContext : ApplicationContext
     private readonly DesktopWindow _main = new()
     {
         StartPosition = FormStartPosition.Manual,
-        Location = Point.Empty,
-        MinimumSize = Size.Empty,
-        Size = new Size(1, 1),
         ShowInTaskbar = false,
     };
     private bool _shown;
@@ -80,7 +77,7 @@ internal sealed class StartupContext : ApplicationContext
             if (!_splash.IsDisposed) _splash.Close();
         };
         _splash.Show();
-        _main.Show();
+        _ = _main.Handle;
     }
 
     private void ShowMainWindow()
@@ -95,7 +92,7 @@ internal sealed class StartupContext : ApplicationContext
             area.Left + Math.Max(0, (area.Width - _main.Width) / 2),
             area.Top + Math.Max(0, (area.Height - _main.Height) / 2));
         _main.ShowInTaskbar = true;
-        _main.Show();
+        _main.ShowAfterReady();
         _main.BringToFront();
         _main.Activate();
         _splash.Close();

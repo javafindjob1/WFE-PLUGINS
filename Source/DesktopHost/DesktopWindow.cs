@@ -18,7 +18,7 @@ internal sealed class DesktopWindow : Form
     private readonly WebView2 _web = new()
     {
         Dock = DockStyle.Fill,
-        Visible = false,
+        Visible = true,
         DefaultBackgroundColor = Color.FromArgb(17, 18, 15),
     };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
@@ -29,6 +29,8 @@ internal sealed class DesktopWindow : Form
     };
     private int _sending;
     private bool _webReady;
+    private bool _allowVisible;
+    private bool _startupInitialized;
     private string _lastCommandError = "";
     private string _lastSnapshotKey = "";
     private volatile string _viewingSession = "";
@@ -45,13 +47,6 @@ internal sealed class DesktopWindow : Form
         ForeColor = Color.Gainsboro;
         Controls.Add(_web);
 
-        Shown += async (_, _) =>
-        {
-            // Let the dark form paint its first frame before WebView2 starts
-            // creating native child windows and loading the embedded UI.
-            await Task.Delay(80);
-            await InitializeWebAsync();
-        };
         FormClosed += (_, _) =>
         {
             _timer.Stop();
@@ -59,6 +54,22 @@ internal sealed class DesktopWindow : Form
         };
         Resize += (_, _) => PostWindowState();
         _timer.Tick += (_, _) => QueueSnapshot();
+    }
+
+    internal void ShowAfterReady()
+    {
+        _allowVisible = true;
+        Show();
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        if (!_allowVisible)
+        {
+            if (!IsHandleCreated) CreateHandle();
+            value = false;
+        }
+        base.SetVisibleCore(value);
     }
 
     private void UpdateWindowTitle()
@@ -95,6 +106,14 @@ internal sealed class DesktopWindow : Form
         DwmSetWindowAttribute(Handle, 20, ref darkMode, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
         int borderColor = 0x000F1211; // COLORREF: RGB(17, 18, 15)
         DwmSetWindowAttribute(Handle, 34, ref borderColor, sizeof(int)); // DWMWA_BORDER_COLOR
+
+        if (_startupInitialized) return;
+        _startupInitialized = true;
+        BeginInvoke(new Action(async () =>
+        {
+            await Task.Delay(80);
+            await InitializeWebAsync();
+        }));
     }
 
     private async Task InitializeWebAsync()
