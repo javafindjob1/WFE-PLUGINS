@@ -162,8 +162,11 @@ powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 只修改 Vue 页面时重新构建桌面程序的内嵌页面；修改 `UDamageWatcher.dll` 后，
 必须完全退出并重启 WFE 再进游戏。
 
-正式发布包使用 .NET 10 自包含桌面程序，玩家无需另装 .NET；桌面页面仍需要
-Microsoft Edge WebView2 Runtime。WFE 附加库目录只保留注入与钩子文件。
+正式发布包使用 .NET 10 多文件桌面程序，运行时以 app 相对布局随包发布，玩家无需另装 .NET；
+桌面页面仍需要 Microsoft Edge WebView2 Runtime。`Desktop` 根目录只放 apphost、应用 dll 与
+`deps.json`/`runtimeconfig.json`；WebView2 包程序集在 `webview2\`（程序启动时由
+`AssemblyProbe` 解析），`runtime\` 内是 `host\fxr\<版本>\hostfxr.dll` 与 `shared\` 下的
+Microsoft.NETCore.App / Microsoft.WindowsDesktop.App。WFE 附加库目录只保留注入与钩子文件。
 
 ### 0.8 当前常见限制
 

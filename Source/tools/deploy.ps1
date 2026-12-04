@@ -1,9 +1,8 @@
-# deploy.ps1 -- build Release, copy the app files into publish\, clear Mark-of-the-Web.
+# deploy.ps1 -- publish the desktop app into publish\ with the app-relative .NET runtime.
 #
-# This exists because the manual flow is easy to get wrong: it is possible to rebuild,
-# forget to copy the new .dll, and then spend an hour debugging behaviour that the old
-# binary still has (the build stamp in the title bar comes from the .dll's write time,
-# so it is the quickest way to confirm what you are actually running).
+# The desktop project is framework-dependent and uses AppHostRelativeDotNet=runtime, so
+# the apphost needs the runtime under publish\runtime\. This helper produces the same
+# folder shape as the release package, for quick local runs.
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File tools\deploy.ps1
@@ -19,29 +18,33 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'layout_runtime.ps1')
 Push-Location $root
 try {
-    if (-not $NoBuild) {
-        Write-Host "== build ($Configuration) ==" -ForegroundColor Cyan
-        dotnet build -c $Configuration --nologo -v q
-        if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
-    }
-
-    $src = Join-Path $root "bin\$Configuration\net10.0-windows"
     $dst = Join-Path $root 'publish'
-    if (-not (Test-Path $src)) { throw "build output not found: $src" }
 
-    Write-Host "== copy to publish ==" -ForegroundColor Cyan
-    $files = @(
-        'War3DeathSettlement.exe',
-        'War3DeathSettlement.dll',
-        'War3DeathSettlement.deps.json',
-        'War3DeathSettlement.runtimeconfig.json'
-    )
-    foreach ($f in $files) {
-        $s = Join-Path $src $f
-        if (Test-Path $s) { Copy-Item $s (Join-Path $dst $f) -Force }
+    if (-not $NoBuild) {
+        Write-Host "== publish ($Configuration) ==" -ForegroundColor Cyan
+        dotnet publish (Join-Path $root 'DesktopHost\War3DeathSettlement.Desktop.csproj') `
+            -c $Configuration -r win-x64 --self-contained false `
+            -o $dst `
+            -p:PublishSingleFile=false `
+            -p:AppHostRelativeDotNet=runtime `
+            --nologo
+        if ($LASTEXITCODE -ne 0) { throw "publish failed ($LASTEXITCODE)" }
     }
+
+    if (-not (Test-Path -LiteralPath $dst)) { throw "publish output not found: $dst" }
+
+    Write-Host "== copy app-relative runtime ==" -ForegroundColor Cyan
+    $layout = Add-AppRelativeRuntime -DesktopDir $dst -MinimumRuntime ([version]'10.0.0')
+    Write-Host ("   runtime: {0} (desktop {1})" -f $layout.CoreVersion, $layout.DesktopVersion) -ForegroundColor DarkGray
+
+    Write-Host "== arrange WebView2 assemblies ==" -ForegroundColor Cyan
+    $moved = Move-WebView2Assemblies -DesktopDir $dst
+    Write-Host ("   webview2: " + ($moved -join ', ')) -ForegroundColor DarkGray
+
+    Get-ChildItem -LiteralPath $dst -Filter '*.xml' -File | Remove-Item -Force
 
     Write-Host "== clear Mark-of-the-Web ==" -ForegroundColor Cyan
     & (Join-Path $PSScriptRoot 'unblock.ps1') -Path $dst

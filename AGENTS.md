@@ -53,6 +53,12 @@ bin\YDWEConfig.exe -launchwar3 -loadfile <地图名>
 
 
 
+### 关闭魔兽
+
+直接杀进程，启动前要关掉魔兽
+
+
+
 ### 管理员权限
 
 如果需要提权

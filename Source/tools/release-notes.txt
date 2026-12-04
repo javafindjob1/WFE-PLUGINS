@@ -1,13 +1,20 @@
 War3DeathSettlement 发布包
 ==========================
 
-版本：2.0.1
-构建形式：单个 .NET 10 自包含 x64 桌面程序，WFE 使用单个 UDamageWatcher.dll。
+版本：2.3.0
+构建形式：.NET 10 多文件 x64 桌面程序，运行时以 app 相对布局随包发布；
+WFE 使用单个 UDamageWatcher.dll。
 
-2.0.1 发布版禁止运行期日志写入：不创建 dss-*.log、ddh-*.log 或
+2.3.0 把 WebView2 包程序集收进 Desktop\webview2\，Desktop 根目录只保留 EXE、
+应用 dll、deps/runtimeconfig 与运行时目录；桌面程序启动时注册程序集解析器，
+从 webview2\ 子目录加载 Microsoft.Web.WebView2.*。
+2.2.0 桌面改为 app 相对 .NET 运行时：桌面程序按框架依赖发布，EXE 从
+Desktop\runtime\host\fxr\ 加载 hostfxr，并使用 Desktop\runtime\shared\ 下的
+Microsoft.NETCore.App 与 Microsoft.WindowsDesktop.App；不依赖系统安装的 .NET。
+2.1.0 起桌面改为多文件发布，不再生成单个大 EXE。
+2.0.1 起禁止运行期日志写入：不创建 dss-*.log、ddh-*.log 或
 ddh-hook-*.log；桌面异常改为直接弹窗提示。
 桌面程序 War3DeathSettlement.exe 已嵌入指定的 D 应用图标。
-桌面保持单文件无压缩发布，实测窗口出现时间中位数约 649 ms。
 WebView2 初始背景改为深色，主窗口先绘制深色首帧，再异步加载隐藏的网页控件，
 首次导航完成后一次性显示；启动阶段使用不透明深色启动画面，不使用透明窗口。
 
@@ -17,7 +24,17 @@ WebView2 初始背景改为深色，主窗口先绘制深色首帧，再异步�
 一、包内内容
 ------------
 Desktop\War3DeathSettlement.exe
-  桌面结算程序，已内嵌死亡结算、伤害事件和战场单位页面。
+  桌面结算程序入口，已内嵌死亡结算、伤害事件和战场单位页面。
+Desktop\War3DeathSettlement.dll
+  桌面应用主体与内嵌页面资源。
+Desktop\webview2\Microsoft.Web.WebView2.Core.dll 等
+  WebView2 包程序集；桌面程序启动时从该子目录加载。
+Desktop\runtimes\win-x64\native\WebView2Loader.dll
+  WebView2 原生加载器（deps.json 登记路径，只保留这一份）。
+Desktop\runtime\
+  app 相对 .NET 运行时：
+  host\fxr\<版本>\hostfxr.dll、shared\Microsoft.NETCore.App\<版本>\、
+  shared\Microsoft.WindowsDesktop.App\<版本>\。
 Game\WFE-Libraries\UDamageWatcher.dll
   WFE 加载的单一伤害采集模块，只负责伤害钩子和 SQLite 落库。
 
@@ -58,8 +75,8 @@ Game\WFE-Libraries\UDamageWatcher.dll
 四、桌面版
 ----------
 直接运行 Desktop\War3DeathSettlement.exe。
-桌面版是 .NET 10 自包含单文件程序，无需另装 .NET；运行
-Desktop\War3DeathSettlement.exe 即可。历史与设置路径仍按程序配置写入用户目录。
+桌面版自带 .NET 10 运行时（app 相对布局），无需另装 .NET；必须保留整个 Desktop 目录，
+不能只复制 EXE。历史与设置路径仍按程序配置写入用户目录。
 本版不写入运行期日志文件。
 
 桌面程序不注入游戏：
@@ -96,4 +113,5 @@ Desktop\War3DeathSettlement.exe 即可。历史与设置路径仍按程序配置
 六、校验
 --------
 SHA256SUMS.txt 包含包内所有文件的 SHA-256。
+发布物为解压目录，不再提供 zip 压缩包。
 发布包不得包含 Game\ddh_web、dss.html、dss-assets 或 ddh_web_launcher。

@@ -12,6 +12,7 @@ internal static class Program
         Environment.SetEnvironmentVariable(
             "WEBVIEW2_DEFAULT_BACKGROUND_COLOR",
             "FF11120F");
+        AssemblyProbe.Ensure();
         Log.Init();
         ApplicationConfiguration.Initialize();
 

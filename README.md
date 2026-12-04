@@ -1,5 +1,7 @@
 # War3DeathSettlement
 
+中文 | [English](README.en.md)
+
 魔兽争霸本地伤害采集、死亡结算和伤害复盘工具。
 
 项目使用 WFE 注入原生采集模块 `UDamageWatcher.dll`，由采集模块记录逐笔伤害并写入本机
@@ -11,7 +13,7 @@ SQLite；桌面程序只读取 SQLite，提供死亡结算、伤害事件、战�
 | --- | --- |
 | `Source/` | 正式源码、构建工具和项目说明 |
 | `Source/Native/` | 游戏内原生采集模块和伤害钩子 |
-| `Source/DesktopHost/` | 单文件桌面程序 |
+| `Source/DesktopHost/` | 多文件桌面程序（exe + `runtime\` 运行时 + `webview2\` 组件） |
 | `Source/web/` | Vue 3 页面源码 |
 | `Source/tools/` | 部署、安装和发布脚本 |
 | `TempAnalysis/` | 逆向、探针、截图、提取数据和一次性验证产物 |
@@ -41,19 +43,24 @@ powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 
 1. 安装前端依赖并构建 Vue 页面。
 2. 从 `Source/Native` 重新编译 `UDamageWatcher.dll`。
-3. 发布 .NET 10 自包含、单文件、无压缩桌面程序。
+3. 发布 .NET 10 多文件桌面程序，并把 app 相对运行时整理到 `Desktop\runtime\`。
 4. 将完整发布包写入仓库根目录 `release/`。
+
+发布物就是 `release/<包名>/` 目录本身，不再生成 zip 压缩包。
 
 最终用户不需要安装 .NET，但桌面页面需要 Microsoft Edge WebView2 Runtime。
 
 ## 使用方式
 
-1. 完全退出 WFE 和魔兽。
-2. 使用发布包中的 `install_release.cmd` 安装更新。
-3. 重启 WFE，并通过 WFE 启动魔兽、进入地图。
-4. 运行 `Desktop\War3DeathSettlement.exe` 查看本机 SQLite 数据。
+1. 安装`UDamageWatcher.dll`到Libraries中
+2. 启动魔兽、进入地图，使用WFE，并注入。
+3. 运行 `Desktop\War3DeathSettlement.exe` 查看本机 SQLite 数据。
 
-更新 `UDamageWatcher.dll` 后必须完整重启 WFE，不能只重启魔兽。
+更新 `UDamageWatcher.dll` 后重启魔兽。
+
+`Desktop` 目录必须整体保留：`War3DeathSettlement.exe` 依赖同目录的 `runtime\`
+（app 相对 .NET 运行时），只复制 exe 无法启动。目录结构见
+[需求文档 13.1](需求文档.md) 与 [Source/DesktopHost/README.md](Source/DesktopHost/README.md)。
 
 ## 文档
 
