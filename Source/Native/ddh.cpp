@@ -1,4 +1,4 @@
-//----------------------------------------------------------------------------
+﻿//----------------------------------------------------------------------------
 // ddh.cpp -- Damage Event Hook (32-bit DLL, injected into war3.exe)
 //
 // 目标：把引擎的伤害函�?game.dll+0x67DC40 的入口改�?6 字节的跳转补丁（jmp + NOP），
@@ -44,6 +44,16 @@
 #include <float.h>
 #include <math.h>
 #include <stdarg.h>
+#include "detours.h"
+
+#if defined(__has_include)
+#  if __has_include("ddh_build.h")
+#    include "ddh_build.h"
+#  endif
+#endif
+#ifndef DDH_BUILD_TAG
+#  define DDH_BUILD_TAG "dev (ddh_build.h missing)"
+#endif
 
 /* v9：热键（RegisterHotKey/GetMessage）和找游戏窗口（FindWindow）要�?user32�?
    build_hook.ps1 不额外传 lib，所以在这里�?pragma 带上�?*/
@@ -296,12 +306,183 @@ static bool           g_namesEnabled = true;   /* 查单位名（失败会自动
 static int            g_logEnabled = 0;   /* 2.0.1 起生产版固定为 0 */
 static char           g_logPath[MAX_PATH];
 
+
+static FILETIME       g_moduleLoadTime;
+static volatile LONG  g_stopAll = 0;         /* 1 = 所有后台线程尽快退出 */
+static HANDLE         g_scanWatchThread = NULL;
+static HANDLE         g_startupThread = NULL;
+static HANDLE         g_hookInstallThread = NULL;
+
 static void LogLine(const char* fmt, ...);
+
+/* 统一的“调试开关”读取：优先 app_settings（key），其次环境变量，最后兼容旧的 %TEMP% 文件。
+   带 8 项缓存，避免每帧重复开库。 */
+static int DdhFlagOn(const char* key, const char* fileName, const char* envVar)
+{
+    if (!key || !key[0]) return 0;
+    static char  cKeys[8][32];
+    static int   cVals[8];
+    static DWORD cTicks[8];
+    static int   cCount = 0;
+    const DWORD now = GetTickCount();
+    for (int i = 0; i < cCount; ++i)
+    {
+        if (_stricmp(cKeys[i], key) != 0) continue;
+        if (now - cTicks[i] < 1000) return cVals[i];
+        break;
+    }
+
+    int on = 0;
+    __try { on = DdhDbReadAppSettingInt(key, 0) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { on = 0; }
+
+    if (!on && envVar && envVar[0])
+    {
+        char buf[16] = { 0 };
+        const DWORD n = GetEnvironmentVariableA(envVar, buf, (DWORD)sizeof(buf));
+        if (n > 0 && n < (DWORD)sizeof(buf))
+            on = !(buf[0] == '0' || buf[0] == 'n' || buf[0] == 'N' || buf[0] == 'f' || buf[0] == 'F');
+    }
+    if (!on && fileName && fileName[0])
+    {
+        char dir[MAX_PATH] = { 0 };
+        if (GetTempPathA(MAX_PATH, dir))
+        {
+            char path[MAX_PATH] = { 0 };
+            sprintf_s(path, sizeof(path), "%s%s", dir, fileName);
+            const DWORD attr = GetFileAttributesA(path);
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) on = 1;
+        }
+    }
+
+    int slot = -1;
+    for (int i = 0; i < cCount; ++i) if (_stricmp(cKeys[i], key) == 0) { slot = i; break; }
+    if (slot < 0 && cCount < 8) slot = cCount++;
+    if (slot >= 0)
+    {
+        strncpy_s(cKeys[slot], sizeof(cKeys[slot]), key, _TRUNCATE);
+        cVals[slot] = on;
+        cTicks[slot] = now;
+    }
+    return on;
+}
+
+
+/* ---- 崩溃面包屑：记录最后执行阶段 + 未处理异常 ---- */
+static volatile LONG g_ddhPhase = 0;
+
+static void DdhPhaseFile(char* out, size_t cap)
+{
+    char dir[MAX_PATH] = { 0 };
+    if (!GetTempPathA(MAX_PATH, dir)) { out[0] = 0; return; }
+    sprintf_s(out, cap, "%sddh_phase.txt", dir);
+}
+
+static void DdhSetPhase(int phase)
+{
+    if (InterlockedExchange(&g_ddhPhase, phase) == phase) return;
+    char path[MAX_PATH] = { 0 };
+    DdhPhaseFile(path, sizeof(path));
+    if (!path[0]) return;
+    FILE* f = NULL;
+    if (fopen_s(&f, path, "w") == 0 && f)
+    {
+        fprintf(f, "phase=%d tick=%lu\n", phase, (unsigned long)GetTickCount());
+        fclose(f);
+    }
+}
+
+static LONG WINAPI DdhCrashFilter(EXCEPTION_POINTERS* ep)
+{
+    char path[MAX_PATH] = { 0 };
+    DdhPhaseFile(path, sizeof(path));
+    if (path[0])
+    {
+        char log[MAX_PATH] = { 0 };
+        char* dot = strrchr(path, '.');
+        if (dot) *dot = 0;
+        sprintf_s(log, sizeof(log), "%s_crash.txt", path);
+        FILE* f = NULL;
+        if (fopen_s(&f, log, "a") == 0 && f)
+        {
+            const unsigned code = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0;
+            const void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : NULL;
+            HMODULE mod = NULL;
+            char modName[MAX_PATH] = { 0 };
+            if (addr && GetModuleHandleExA(0x4 /*FLAG_FROM_ADDRESS*/ | 0x2 /*FLAG_UNCHANGED_REFCOUNT*/, (LPCSTR)addr, &mod))
+                GetModuleFileNameA(mod, modName, MAX_PATH);
+            fprintf(f, "code=%08X addr=%p module=%s base=%p phase=%ld tick=%lu\n",
+                    code, addr, modName, (void*)mod, (long)g_ddhPhase, (unsigned long)GetTickCount());
+            fclose(f);
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+
+static int g_ddhDebugLog = -1;
+static char g_ddhDebugFlag[MAX_PATH];
+static char g_ddhDebugFile[MAX_PATH];
+
+static void DdhDebugPaths(void)
+{
+    if (g_ddhDebugFlag[0]) return;
+    char dir[MAX_PATH] = { 0 };
+    if (!GetTempPathA(MAX_PATH, dir)) dir[0] = 0;
+    const size_t n = strlen(dir);
+    if (n + 18 < sizeof(g_ddhDebugFlag))
+    {
+        memcpy(g_ddhDebugFlag, dir, n);
+        memcpy(g_ddhDebugFlag + n, "war3ddh-debug.on", 18);
+        memcpy(g_ddhDebugFile, dir, n);
+        memcpy(g_ddhDebugFile + n, "war3ddh-debug.log", 19);
+    }
+    else
+    {
+        g_ddhDebugFlag[0] = 0;
+        g_ddhDebugFile[0] = 0;
+    }
+}
+
+static int DdhDebugLogOn(void)
+{
+    /* 调试日志开关存在 app_settings 的 debug_log 键（1=写 %TEMP%\war3ddh-debug.log）。
+       旧版本用的 %TEMP%\war3ddh-debug.on 仍兼容：文件存在时也视为开启。 */
+    static DWORD lastCheck = 0;
+    if (g_ddhDebugLog >= 0 && GetTickCount() - lastCheck < 1000) return g_ddhDebugLog;
+    lastCheck = GetTickCount();
+    DdhDebugPaths();
+
+    int on = 0;
+    __try { on = DdhDbReadAppSettingInt("debug_log", 0) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { on = 0; }
+    if (!on)
+    {
+        const DWORD attr = GetFileAttributesA(g_ddhDebugFlag);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) on = 1;
+    }
+    g_ddhDebugLog = on;
+    return on;
+}
 
 static void LogLine(const char* fmt, ...)
 {
-    /* 2.0.1 生产版禁止运行期日志。 */
-    (void)fmt;
+    char buf[256] = { 0 };
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, ap);
+    va_end(ap);
+
+    /* 日志写文本文件（%TEMP%\war3ddh-debug.log），调试开关关闭时不写。 */
+    if (!DdhDebugLogOn()) return;
+    FILE* f = NULL;
+    if (fopen_s(&f, g_ddhDebugFile, "a") != 0 || !f) return;
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    if (size < 0 || size > 8L * 1024 * 1024) { fclose(f); return; }
+    fputs(buf, f);
+    fputc('\n', f);
+    fclose(f);
 }
 
 
@@ -854,7 +1035,6 @@ static void __cdecl OurFakeSetEventDamage(float* damage)
         int ok = 0;
         __try { v = *damage; ok = 1; }
         __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
-        if (ok && v > -1.0e12f && v < 1.0e12f)
         {
             const uint32_t lv = (uint32_t)(d - 1);
 
@@ -1227,6 +1407,7 @@ struct DdhUnitTypeAttr
 {
     uint32_t code;
     char     iconPath[DDH_UNIT_ICON_CAP];
+    char     modelPath[DDH_UNIT_ICON_CAP];
 };
 
 struct DdhUnitTypeSection
@@ -1245,6 +1426,7 @@ static uint32_t        g_ddhUnitIconGetUnitData = 0;
 static volatile LONG   g_ddhUnitIconInit = 0;
 static volatile LONG   g_ddhUnitIconLogged = 0;
 static volatile LONG   g_ddhUnitIconHitLogged = 0;
+static volatile LONG   g_ddhUnitModelLogged = 0;
 
 static void DdhUnitTypeAttrReset(void)
 {
@@ -1521,16 +1703,427 @@ static bool DdhUnitIconResolve(uint32_t code, char* out, size_t cap)
     return out[0] != 0;
 }
 
+/* ---- 单位类型模型路径：阵亡总结 3D 模型用（优先 portrait） ---- */
+static bool DdhUnitModelText(uint32_t address, char* out, size_t cap)
+{
+    if (!out || cap < 8 || address < 0x10000u || address > 0x7FFFFFFFu) return false;
+    out[0] = 0;
+    __try
+    {
+        const unsigned char* p = (const unsigned char*)(uintptr_t)address;
+        size_t length = 0;
+        for (; length < cap; ++length)
+        {
+            const unsigned char c = p[length];
+            if (!c) break;
+            if (c < 0x20 || c == 0x7F) return false;
+        }
+        if (length < 5 || length >= cap || p[length] != 0) return false;
+
+        bool mdx = false;
+        for (size_t i = 0; i + 4u <= length; ++i)
+        {
+            if (p[i] == '.' && _stricmp((const char*)p + i, ".mdx") == 0)
+            {
+                mdx = true;
+                break;
+            }
+        }
+        if (!mdx) return false;
+
+        memcpy(out, p, length);
+        out[length] = 0;
+        for (char* q = out; *q; ++q)
+        {
+            if (*q == '/') *q = '\\';
+            if (*q == ' ') return false;
+        }
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return false; }
+}
+
+static void DdhUnitModelStore(uint32_t code, const char* path)
+{
+    if (!code || !path || !path[0]) return;
+    DdhUnitTypeAttr* slot = NULL;
+    for (uint32_t i = 0; i < g_ddhUnitTypeAttrCount; ++i)
+    {
+        if (g_ddhUnitTypeAttrs[i].code == code) { slot = &g_ddhUnitTypeAttrs[i]; break; }
+    }
+    if (!slot)
+    {
+        if (g_ddhUnitTypeAttrCount < DDH_UNIT_TYPE_ATTR_MAX)
+            slot = &g_ddhUnitTypeAttrs[g_ddhUnitTypeAttrCount++];
+        else
+            slot = &g_ddhUnitTypeAttrs[g_ddhUnitTypeAttrNext++ % DDH_UNIT_TYPE_ATTR_MAX];
+        memset(slot, 0, sizeof(*slot));
+        slot->code = code;
+    }
+    strncpy_s(slot->modelPath, sizeof(slot->modelPath), path, _TRUNCATE);
+}
+
+/* 用 Storm 的文件接口判断模型是否存在于当前地图/游戏资源中。
+   hMpq=NULL 时查的是当前已挂载的档案（含正在运行的地图）。 */
+/* 从模型文件里读出内嵌相机（CAMS 块的第一台相机），失败返回 0。
+   相机数据布局：name[80] + pos(3f) + fov/far/near(3f) + target(3f)。 */
+/* ---- Storm 文件接口（两套导出名都要兼容）----
+   老版 Storm：SFileOpenFileEx / SFileGetFileSize / SFileReadFile / SFileCloseFile（扁平名）
+   新版 Storm：?FileExists@SFile@@SGHPBD@Z / ?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z
+              / ?Unload@SFile@@SGHPAX@Z（C++ 修饰名） */
+typedef int  (__cdecl* pfn_sfile_exists)(const char*);
+typedef unsigned (__cdecl* pfn_sfile_loadfile)(const char*, void**, unsigned*, unsigned, void*);
+typedef int  (__cdecl* pfn_sfile_unload)(void*);
+
+static int  DdhStormResolve(void)
+{
+    static int state = -1;   /* -1 未解析，0 失败，1 新版，2 老版 */
+    if (state >= 0) return state;
+    HMODULE storm = GetModuleHandleA("Storm.dll");
+    if (!storm) storm = LoadLibraryA("Storm.dll");
+    if (!storm) { state = 0; return state; }
+
+    static pfn_sfile_loadfile pLoad = NULL;
+    static pfn_sfile_unload   pUnload = NULL;
+    static pfn_sfile_exists   pExists = NULL;
+    pLoad   = (pfn_sfile_loadfile)GetProcAddress(storm, "?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z");
+    pUnload = (pfn_sfile_unload)GetProcAddress(storm, "?Unload@SFile@@SGHPAX@Z");
+    pExists = (pfn_sfile_exists)GetProcAddress(storm, "?FileExists@SFile@@SGHPBD@Z");
+    if (pLoad && pExists) { state = 1; return state; }
+    state = (GetProcAddress(storm, "SFileOpenFileEx") != NULL) ? 2 : 0;
+    return state;
+}
+
+/* 释放 Storm 的缓冲区：必须用 SFile::Unload，不能用 free（分配器不同）。 */
+static void DdhStormFree(void* buf)
+{
+    if (!buf) return;
+    HMODULE storm = GetModuleHandleA("Storm.dll");
+    if (storm)
+    {
+        pfn_sfile_unload pUnload = (pfn_sfile_unload)GetProcAddress(storm, "?Unload@SFile@@SGHPAX@Z");
+        if (pUnload)
+        {
+            __try { pUnload(buf); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { }
+            return;
+        }
+    }
+    /* 老版 Storm 的 SFileOpenFileEx 路径由我们自己 malloc，才走 free。 */
+}
+
+/* 读整个文件到内存。成功返回 1；释放用 DdhStormFree。 */
+static int DdhStormLoadFile(const char* path, unsigned char** out, unsigned* outSize)
+{
+    if (!path || !path[0] || !out || !outSize) return 0;
+    *out = NULL; *outSize = 0;
+    HMODULE storm = GetModuleHandleA("Storm.dll");
+    if (!storm) return 0;
+    pfn_sfile_loadfile pLoad = (pfn_sfile_loadfile)GetProcAddress(storm, "?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z");
+    if (!pLoad) return 0;
+    void* buf = NULL;
+    unsigned size = 0;
+    int ok = 0;
+    __try
+    {
+        const unsigned rc = pLoad(path, &buf, &size, 0, NULL);
+        static int logged = 0;
+        if (InterlockedIncrement((volatile LONG*)&logged) <= 6)
+            LogLine("ModelCam[loadfile]: path=%s rc=%u buf=0x%X size=%u", path, rc, (unsigned)(uintptr_t)buf, size);
+        if (buf && size > 64) { *out = (unsigned char*)buf; *outSize = size; ok = 1; }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+    return ok;
+}
+
+static int DdhModelFileExists(const char* name)
+{
+    if (!name || !name[0]) return 0;
+    HMODULE storm = GetModuleHandleA("Storm.dll");
+    if (!storm) storm = LoadLibraryA("Storm.dll");
+    if (!storm) return 0;
+    __try
+    {
+        pfn_sfile_exists pExists = (pfn_sfile_exists)GetProcAddress(storm, "?FileExists@SFile@@SGHPBD@Z");
+        if (pExists) return pExists(name) ? 1 : 0;
+        int (__stdcall* pOld)(void*, const char*, unsigned, void**) =
+            (int (__stdcall*)(void*, const char*, unsigned, void**))GetProcAddress(storm, "SFileOpenFileEx");
+        int (__stdcall* pClose)(void*) = (int (__stdcall*)(void*))GetProcAddress(storm, "SFileCloseFile");
+        if (pOld && pClose)
+        {
+            void* h = NULL;
+            if (pOld(NULL, name, 0, &h) && h) { pClose(h); return 1; }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
+    return 0;
+}
+
+/* 从模型文件里读出内嵌相机（CAMS 块的第一台相机），失败返回 0。 */
+/* 从模型文件里读出内嵌相机（CAMS 块的第一台相机），失败返回 0。
+   布局：count(4) + name[80] + pos(3f) + fov/far/near(3f) + target(3f)，共 120 字节。
+   结果按模型路径缓存，避免每次重建都读盘造成卡顿。 */
+/* 模型相机读取：结果写进全局结构体，不用 out 指针（该环境下 out 浮点数组出现过写丢）。 */
+static float g_ddhModelCamSrc[3] = { 0, 0, 0 };
+static float g_ddhModelCamTgt[3] = { 0, 0, 0 };
+static int   g_ddhModelCamOk = 0;
+
+/* 相机缓存：正/负都缓存，同一路径只读一次文件。
+   复活后地图档案会重挂载，再调 Storm 会崩，所以必须“读过就不再读”。 */
+#define DDH_CAM_CACHE_MAX 24
+static struct { char path[160]; int ok; float src[3]; float tgt[3]; } g_ddhCamCache[DDH_CAM_CACHE_MAX];
+static int g_ddhCamCacheCount = 0;
+static volatile LONG g_ddhStormReadCount = 0;
+
+/* 相机名字是否“像相机”：前若干字节是可打印 ASCII，且非空。 */
+static int DdhCamNameLooksValid(const unsigned char* p)
+{
+    if (!p) return 0;
+    int printable = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        const unsigned char ch = p[i];
+        if (ch == 0) break;
+        if (ch < 0x20 || ch > 0x7E) return 0;
+        ++printable;
+    }
+    return printable >= 3;   /* 至少 3 个可打印字符，例：Camera01 */
+}
+
+static int DdhCamFinite(float v)
+{
+    return (v == v) && v < 1.0e9f && v > -1.0e9f;   /* NaN 或离谱值直接判非法 */
+}
+
+/* 按指定对齐读一台相机；成功返回 1。 */
+static int DdhCamTryParse(const unsigned char* buf, unsigned got, unsigned start, unsigned nameOffset,
+                          float* src, float* tgt)
+{
+    const unsigned nameAt = start + nameOffset;
+    if (nameAt + 80 + 36 > got) return 0;
+    if (!DdhCamNameLooksValid(buf + nameAt)) return 0;
+    const float* f = (const float*)(buf + nameAt + 80);
+    const float sx = f[0], sy = f[1], sz = f[2];
+    const float tx = f[6], ty = f[7], tz = f[8];
+    if (!DdhCamFinite(sx) || !DdhCamFinite(sy) || !DdhCamFinite(sz) ||
+        !DdhCamFinite(tx) || !DdhCamFinite(ty) || !DdhCamFinite(tz)) return 0;
+    const float dx = sx - tx, dy = sy - ty, dz = sz - tz;
+    const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!(dist > 5.0f && dist < 5000.0f)) return 0;
+    src[0] = sx; src[1] = sy; src[2] = sz;
+    tgt[0] = tx; tgt[1] = ty; tgt[2] = tz;
+    return 1;
+}
+
+static int DdhReadModelCamera(const char* path)
+{
+    if (!path || !path[0]) return 0;
+
+    for (int i = 0; i < g_ddhCamCacheCount; ++i)
+    {
+        if (_stricmp(g_ddhCamCache[i].path, path) != 0) continue;
+        if (!g_ddhCamCache[i].ok) return 0;
+        for (int k = 0; k < 3; ++k)
+        {
+            g_ddhModelCamSrc[k] = g_ddhCamCache[i].src[k];
+            g_ddhModelCamTgt[k] = g_ddhCamCache[i].tgt[k];
+        }
+        return 1;
+    }
+
+    /* 复活后 Storm 状态可能已失效：限制总读取次数，超限直接放弃（回退配置相机）。 */
+    const LONG reads = InterlockedIncrement(&g_ddhStormReadCount);
+    if (reads > 64) return 0;
+
+    unsigned char* buf = NULL;
+    unsigned got = 0;
+    if (!DdhStormLoadFile(path, &buf, &got)) return 0;
+
+    float src[3] = { 0 }, tgt[3] = { 0 };
+    int ok = 0;
+    unsigned foundAt = 0;
+    __try
+    {
+        for (unsigned i = 0; i + 8 < got; ++i)
+        {
+            if (memcmp(buf + i, "CAMS", 4) != 0) continue;
+            const unsigned chunk = *(const unsigned*)(buf + i + 4);
+            const unsigned start = i + 8;
+            if (chunk < 120 || start + 120 > got) continue;
+            /* 两种对齐都试：有的模型 CAMS 前有 4 字节头部，有的没有。 */
+            if (DdhCamTryParse(buf, got, start, 4, src, tgt)) { ok = 1; foundAt = i; break; }
+            if (DdhCamTryParse(buf, got, start, 0, src, tgt)) { ok = 1; foundAt = i; break; }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+
+    if (g_ddhCamCacheCount < DDH_CAM_CACHE_MAX)
+    {
+        int slot = g_ddhCamCacheCount++;
+        strncpy_s(g_ddhCamCache[slot].path, sizeof(g_ddhCamCache[slot].path), path, _TRUNCATE);
+        g_ddhCamCache[slot].ok = ok;
+        for (int k = 0; k < 3; ++k)
+        {
+            g_ddhCamCache[slot].src[k] = src[k];
+            g_ddhCamCache[slot].tgt[k] = tgt[k];
+        }
+    }
+
+    if (!ok) { LogLine("ModelCam[none]: %s", path); return 0; }
+    for (int k = 0; k < 3; ++k)
+    {
+        g_ddhModelCamSrc[k] = src[k];
+        g_ddhModelCamTgt[k] = tgt[k];
+    }
+    LogLine("ModelCam[parse]: CAMS@%u src=%.2f,%.2f,%.2f tgt=%.2f,%.2f,%.2f",
+            foundAt, src[0], src[1], src[2], tgt[0], tgt[1], tgt[2]);
+    return 1;
+}
+
+
+/* 由主模型派生肖像路径：去掉扩展名 + _Portrait，先试 .mdx 再试 .mdl。 */
+static int DdhBuildPortraitPath(const char* main, char* out, size_t cap)
+{
+    if (!main || !main[0] || !out || cap < 16) return 0;
+    char stem[DDH_UNIT_ICON_CAP] = { 0 };
+    strncpy_s(stem, sizeof(stem), main, _TRUNCATE);
+    char* dot = strrchr(stem, '.');
+    if (dot) *dot = 0;
+    static const char* exts[2] = { "_Portrait.mdx", "_Portrait.mdl" };
+    for (int i = 0; i < 2; ++i)
+    {
+        char cand[DDH_UNIT_ICON_CAP] = { 0 };
+        sprintf_s(cand, sizeof(cand), "%s%s", stem, exts[i]);
+        if (DdhModelFileExists(cand)) { strncpy_s(out, cap, cand, _TRUNCATE); return 1; }
+    }
+    return 0;
+}
+static bool DdhUnitModelResolve(uint32_t code, char* out, size_t cap)
+{
+    if (!out || cap < 16 || !code) return false;
+    out[0] = 0;
+
+    const uint32_t function = DdhUnitTypeResolveGetUnitData();
+    if (!function) return false;
+    uintptr_t data = 0;
+    __try { data = ((uintptr_t(__fastcall*)(uint32_t))(uintptr_t)function)(code); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { data = 0; }
+    if (!data) return false;
+
+    char mainModel[DDH_UNIT_ICON_CAP] = { 0 };
+    char portrait[DDH_UNIT_ICON_CAP] = { 0 };
+    char text[DDH_UNIT_ICON_CAP] = { 0 };
+
+    int customMain = 0;
+    for (uint32_t i = 0; i < 0x300; ++i)
+    {
+        uint32_t value = 0;
+        if (!DdhUnitTypePoke((uint32_t)data + i * 4u, &value)) break;
+        if (!DdhUnitModelText(value, text, sizeof(text))) continue;
+        const int isPortrait = (strstr(text, "_portrait") != NULL) || (strstr(text, "_Portrait") != NULL);
+        if (isPortrait) { if (!portrait[0]) strncpy_s(portrait, sizeof(portrait), text, _TRUNCATE); continue; }
+        const int isModel = (strstr(text, ".mdx") != NULL) || (strstr(text, ".MDX") != NULL) ||
+                            (strstr(text, ".mdl") != NULL) || (strstr(text, ".MDL") != NULL);
+        if (!mainModel[0] && isModel)
+        {
+            strncpy_s(mainModel, sizeof(mainModel), text, _TRUNCATE);
+            /* 非暴雪目录 = 地图导入的自定义模型，通常没有 _Portrait 变体。 */
+            customMain = !((strstr(text, "units\\") || strstr(text, "Units\\") ||
+                            strstr(text, "buildings\\") || strstr(text, "Buildings\\")));
+        }
+    }
+    for (uint32_t i = 0; i < 0x300 && (!portrait[0] || !mainModel[0]); ++i)
+    {
+        uint32_t nested = 0;
+        if (!DdhUnitTypePoke((uint32_t)data + i * 4u, &nested)) break;
+        if (nested < 0x10000u || nested > 0x7FFFFFFFu) continue;
+        for (uint32_t j = 0; j < 0x40; ++j)
+        {
+            uint32_t value = 0;
+            if (!DdhUnitTypePoke(nested + j * 4u, &value)) break;
+            if (!DdhUnitModelText(value, text, sizeof(text))) continue;
+            const int isPortrait = (strstr(text, "_portrait") != NULL) || (strstr(text, "_Portrait") != NULL);
+            if (isPortrait) { if (!portrait[0]) strncpy_s(portrait, sizeof(portrait), text, _TRUNCATE); continue; }
+            const int isModel = (strstr(text, ".mdx") != NULL) || (strstr(text, ".MDX") != NULL) ||
+                                (strstr(text, ".mdl") != NULL) || (strstr(text, ".MDL") != NULL);
+            if (!mainModel[0] && isModel)
+            {
+                strncpy_s(mainModel, sizeof(mainModel), text, _TRUNCATE);
+                customMain = !((strstr(text, "units\\") || strstr(text, "Units\\") ||
+                                strstr(text, "buildings\\") || strstr(text, "Buildings\\")));
+            }
+        }
+    }
+    /* 自定义模型：先按 <主模型>_Portrait 找一个真实存在的肖像（地图常自带），
+       找不到才用主模型；暴雪模型仍走原有“优先半身像”规则。 */
+    if (customMain && mainModel[0])
+    {
+        /* 自定义模型直接用主模型：不再调用 Storm 判断 _Portrait 是否存在。
+           复活后地图档案会重挂载，Storm 的状态失效，任何调用都可能崩。 */
+        strncpy_s(out, cap, mainModel, _TRUNCATE);
+        return true;
+    }
+    /* 暴雪模型：优先半身像，其次主模型。 */
+    if (portrait[0]) { strncpy_s(out, cap, portrait, _TRUNCATE); return true; }
+    if (mainModel[0]) { strncpy_s(out, cap, mainModel, _TRUNCATE); return true; }
+    return false;
+}
+
+static bool DdhUnitTypeModelPath(uint32_t code, char* out, size_t cap)
+{
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!code) return false;
+    for (uint32_t i = 0; i < g_ddhUnitTypeAttrCount; ++i)
+    {
+        if (g_ddhUnitTypeAttrs[i].code != code) continue;
+        if (g_ddhUnitTypeAttrs[i].modelPath[0])
+        {
+            strncpy_s(out, cap, g_ddhUnitTypeAttrs[i].modelPath, _TRUNCATE);
+            return true;
+        }
+        break;
+    }
+    char path[DDH_UNIT_ICON_CAP] = { 0 };
+    if (!DdhUnitModelResolve(code, path, sizeof(path))) return false;
+    DdhUnitModelStore(code, path);
+    strncpy_s(out, cap, path, _TRUNCATE);
+    return out[0] != 0;
+}
+
+static bool DdhUnitTypeModelPathCached(uint32_t code, char* out, size_t cap)
+{
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!code) return false;
+    DdhUnitTypeAttrSyncMap();
+    for (uint32_t i = 0; i < g_ddhUnitTypeAttrCount; ++i)
+    {
+        if (g_ddhUnitTypeAttrs[i].code != code) continue;
+        if (!g_ddhUnitTypeAttrs[i].modelPath[0]) return false;
+        strncpy_s(out, cap, g_ddhUnitTypeAttrs[i].modelPath, _TRUNCATE);
+        return true;
+    }
+    return false;
+}
+
 static void DdhCaptureUnitTypeIcon(uint32_t code)
 {
     if (!code) return;
     DdhUnitTypeAttrSyncMap();
 
+    char model[DDH_UNIT_ICON_CAP] = { 0 };
+    if (DdhUnitTypeModelPath(code, model, sizeof(model)))
+    {
+        if (InterlockedIncrement(&g_ddhUnitModelLogged) <= 24)
+            LogLine("UnitType model: code=0x%08X model=%s", code, model);
+    }
+
     char cached[DDH_UNIT_ICON_CAP] = { 0 };
     if (DdhUnitTypeIconPath(code, cached, sizeof(cached)))
     {
         if (InterlockedIncrement(&g_ddhUnitIconHitLogged) <= 16)
-            LogLine("单位类型属性：命中 code=0x%08X icon=%s", code, cached);
+            LogLine("UnitType icon hit: code=0x%08X icon=%s", code, cached);
         return;
     }
 
@@ -2344,6 +2937,7 @@ static uint32_t RecordDamage(uint32_t victim, uint32_t infoPtr, uint32_t isPhysi
 
 /* ---- 热键 ID：外部测试脚�?PostThreadMessage(WM_HOTKEY, 这个 id) 也能触发 ---- */
 #define DDH_HK_ID_R   0xD0D1u
+#define DDH_HK_ID_M   0xD0D4u
 #define DDH_HK_ID_S   0xD0D2u
 #define DDH_HK_ID_Q   0xD0D3u
 #ifndef MOD_NOREPEAT
@@ -2393,6 +2987,9 @@ static volatile LONG  g_ddhHkStop      = 0;
 static DWORD          g_ddhHkThreadId  = 0;
 static HANDLE         g_ddhHkThread    = NULL;
 static volatile LONG  g_ddhPendR       = 0;
+static volatile LONG  g_ddhPendM       = 0;
+static int DdhModelSelfTest(void);
+static volatile LONG g_selfTestRequest = 0;
 static volatile LONG  g_ddhPendS       = 0;
 static volatile LONG  g_ddhPendQ       = 0;
 static volatile LONG  g_ddhAutoSend    = 1;    /* 默认开；S 不再用于切换发送状态 */
@@ -4051,10 +4648,12 @@ static void DdhGlobalAdd(const DdhEvent* e)
 
 static void DdhTrackEvent(const DdhEvent* e)
 {
-    /* S 取消后 unit=0：伤害事件不再进入任何受击累计。下一次 R 再开启。 */
+    /* 阵亡总结按“本地玩家英雄”自动统计，不依赖 Ctrl+Alt+R 记录单位。 */
+    DdhSelfSummaryEvent(e);
+
+    /* S 取消后 unit=0：伤害事件不再进入受击累计。下一次 R 再开启。 */
     if (!g_ddhTrack.unit) return;
 
-    DdhSelfSummaryEvent(e);
     DdhGlobalAdd(e);
 
     if (!e->victim || e->victim != g_ddhTrack.unit) return;
@@ -4170,10 +4769,11 @@ static DWORD WINAPI DdhHotkeyThreadProc(LPVOID)
     const BOOL rR = RegisterHotKey(NULL, DDH_HK_ID_R, mod, 'R');
     const BOOL rS = RegisterHotKey(NULL, DDH_HK_ID_S, mod, 'S');
     const BOOL rQ = RegisterHotKey(NULL, DDH_HK_ID_Q, mod, 'Q');
+    const BOOL rM = RegisterHotKey(NULL, DDH_HK_ID_M, mod, 'M');
 
-    LogLine("热键：线程已启动 tid=%lu，Ctrl+Alt+R=%s S=%s Q=%s（注册失败一般是被别的软件占用）",
+    LogLine("热键：线程已启动 tid=%lu，Ctrl+Alt+R=%s S=%s Q=%s M=%s（注册失败一般是被别的软件占用）",
             (unsigned long)g_ddhHkThreadId,
-            rR ? "成功" : "失败", rS ? "成功" : "失败", rQ ? "成功" : "失败");
+            rR ? "成功" : "失败", rS ? "成功" : "失败", rQ ? "成功" : "失败", rM ? "成功" : "失败");
 
     if (!rR && !rS && !rQ)
     {
@@ -4210,6 +4810,7 @@ static DWORD WINAPI DdhHotkeyThreadProc(LPVOID)
                     case DDH_HK_ID_R: InterlockedExchange(&g_ddhPendR, 1); keyName = 'R'; break;
                     case DDH_HK_ID_S: InterlockedExchange(&g_ddhPendS, 1); keyName = 'S'; break;
                     case DDH_HK_ID_Q: InterlockedExchange(&g_ddhPendQ, 1); keyName = 'Q'; break;
+                    case DDH_HK_ID_M: InterlockedExchange(&g_ddhPendM, 1); keyName = 'M'; break;
                     default: break;
                     }
                     /* 热键按下本身记一条（限流），真机排查“热键到底有没有被系统发给游戏”用 */
@@ -4230,6 +4831,7 @@ static DWORD WINAPI DdhHotkeyThreadProc(LPVOID)
     UnregisterHotKey(NULL, DDH_HK_ID_R);
     UnregisterHotKey(NULL, DDH_HK_ID_S);
     UnregisterHotKey(NULL, DDH_HK_ID_Q);
+    UnregisterHotKey(NULL, DDH_HK_ID_M);
     LogLine("热键：线程退出（tid=%lu）", (unsigned long)g_ddhHkThreadId);
     return 0;
 }
@@ -4417,6 +5019,7 @@ static void DdhDoQuery(void)
 static void DdhProcessPending(void)
 {
     if (InterlockedExchange(&g_ddhPendR, 0)) DdhDoRecord();
+    if (InterlockedExchange(&g_ddhPendM, 0)) { LogLine("SELFTEST: manual M hotkey -> 等下一次伤害在游戏循环里执行"); InterlockedExchange(&g_selfTestRequest, 1); }
     if (InterlockedExchange(&g_ddhPendS, 0)) DdhDoCancel();
     if (InterlockedExchange(&g_ddhPendQ, 0)) DdhDoQuery();
 }
@@ -4487,6 +5090,331 @@ static BOOL CALLBACK DdhEnumWndProc(HWND hwnd, LPARAM lp)
     return TRUE;
 }
 
+/* ---- 地图脚本内存扫描（一次性诊断：%TEMP%\ddh_map_scan.on 触发，工作线程执行） ---- */
+#define DDH_MAP_SCAN_TIMER 0xDDF3u
+static volatile LONG g_ddhMapScanStarted = 0;
+
+static int DdhMapScanWanted(void)
+{
+    return DdhFlagOn("map_scan", "ddh_map_scan.on", NULL);
+}
+
+static DWORD WINAPI DdhMapScanThread(LPVOID)
+{
+    static const char* pats[] = { "class.model2", "set_camera_source", "DzFrameAddModel",
+                                  "DzFrameSetModel2", "SetUnitPortrait", "class.panel",
+                                  "DzCreateFrameByTagName" };
+    const int np = (int)(sizeof(pats) / sizeof(pats[0]));
+    const size_t cap = 4u << 20;
+    char* out = (char*)VirtualAlloc(NULL, cap, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    unsigned char* buf = (unsigned char*)VirtualAlloc(NULL, 1u << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    size_t used = 0;
+    if (out && buf)
+    {
+        HANDLE h = GetCurrentProcess();
+        MEMORY_BASIC_INFORMATION mbi;
+        unsigned char* addr = NULL;
+        while (addr < (unsigned char*)0x7FFFFFFFu && VirtualQueryEx(h, addr, &mbi, sizeof(mbi)))
+        {
+            const size_t size = (size_t)mbi.RegionSize;
+            const DWORD pr = mbi.Protect & 0xff;
+            const int readable = (pr == PAGE_READONLY || pr == PAGE_READWRITE || pr == PAGE_EXECUTE_READ ||
+                                  pr == PAGE_EXECUTE_READWRITE || pr == PAGE_WRITECOPY || pr == PAGE_EXECUTE_WRITECOPY);
+            if (mbi.State == MEM_COMMIT && readable && size > 0 && size <= (512u << 20))
+            {
+                size_t done = 0;
+                while (done < size && used + 8192 < cap)
+                {
+                    SIZE_T chunk = (size - done) > (1u << 20) ? (1u << 20) : (size - done);
+                    SIZE_T got = 0;
+                    if (ReadProcessMemory(h, addr + done, buf, chunk, &got) && got)
+                    {
+                        for (int p = 0; p < np; ++p)
+                        {
+                            const char* pat = pats[p];
+                            const size_t pl = strlen(pat);
+                            for (size_t i = 0; i + pl <= got; ++i)
+                            {
+                                if (buf[i] != (unsigned char)pat[0] || memcmp(buf + i, pat, pl) != 0) continue;
+                                const size_t cs = i > 400 ? i - 400 : 0;
+                                size_t cl = got - cs;
+                                if (cl > pl + 800) cl = pl + 800;
+                                used += (size_t)sprintf_s(out + used, cap - used, "=== %s @ %08X ===\n",
+                                                          pat, (unsigned)(size_t)(addr + done + i));
+                                for (size_t k = 0; k < cl && used + 2 < cap; ++k)
+                                {
+                                    const unsigned char c = buf[cs + k];
+                                    out[used++] = (c >= 32 && c < 127) ? (char)c : ((c == 10 || c == 13) ? '\n' : '.');
+                                }
+                                out[used++] = '\n';
+                                break;
+                            }
+                        }
+                    }
+                    done += chunk;
+                }
+            }
+            unsigned char* next = addr + size;
+            if (next <= addr) break;
+            addr = next;
+        }
+    }
+    char dir[MAX_PATH] = { 0 };
+    GetTempPathA(MAX_PATH, dir);
+    char path[MAX_PATH] = { 0 };
+    sprintf_s(path, sizeof(path), "%sddh_map_scan.txt", dir);
+    HANDLE fh = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (fh != INVALID_HANDLE_VALUE)
+    {
+        DWORD w = 0;
+        if (out && used) WriteFile(fh, out, (DWORD)used, &w, NULL);
+        CloseHandle(fh);
+    }
+    char marker[MAX_PATH] = { 0 };
+    sprintf_s(marker, sizeof(marker), "%sddh_map_scan.on", dir);
+    DeleteFileA(marker);
+    LogLine("MapScan: done bytes=%u", (unsigned)used);
+    if (out) VirtualFree(out, 0, MEM_RELEASE);
+    if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+    return 0;
+}
+
+static void DdhMaybeStartMapScan(void)
+{
+    static int armed = 0;
+    if (armed || !g_gameWnd) return;
+    if (!DdhMapScanWanted()) return;
+    armed = 1;
+    SetTimer(g_gameWnd, DDH_MAP_SCAN_TIMER, 1200u, NULL);
+    LogLine("MapScan: timer armed");
+}
+/* ---- 模型原生钩子（诊断：%TEMP%\ddh_hook_model.on） ---- */
+typedef void (__cdecl* DdhFnSetModel)(uint32_t, uint32_t, int, int);
+typedef int  (__cdecl* DdhFnAddModel)(uint32_t);
+typedef void (__cdecl* DdhFnSetModel2)(uint32_t, uint32_t, uint32_t);
+typedef int  (__cdecl* DdhFnCreateFrame)(uint32_t, uint32_t, int, uint32_t, int);
+typedef int  (__cdecl* DdhFnCreateFrame2)(uint32_t, uint32_t, int, uint32_t, int);
+typedef int  (__cdecl* DdhFnCreateFrameOld)(uint32_t, uint32_t, int);
+
+static DdhFnSetModel    g_hookSetModel = 0;
+static DdhFnAddModel    g_hookAddModel = 0;
+static DdhFnSetModel2   g_hookSetModel2 = 0;
+static DdhFnCreateFrame g_hookCreateFrame = 0;
+static DdhFnCreateFrame2 g_hookCreateFrame2 = 0;
+static DdhFnCreateFrameOld g_hookCreateFrameOld = 0;
+static volatile LONG    g_hookModelCount = 0;
+
+static const char* DdhJassText(uint32_t s)
+{
+    if (!s || s < 0x10000u) return "";
+    __try
+    {
+        const char* p = *(const char**)(uintptr_t)(s + 0x1Cu);
+        return p ? p : "";
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return "<bad>"; }
+}
+
+static void __cdecl DdhHookSetModel(uint32_t frame, uint32_t path, int type, int flag)
+{
+    if (InterlockedIncrement(&g_hookModelCount) <= 4000)
+        LogLine("HOOK SetModel frame=0x%X path=%s type=%d flag=%d", frame, DdhJassText(path), type, flag);
+    if (g_hookSetModel) g_hookSetModel(frame, path, type, flag);
+}
+
+static int __cdecl DdhHookAddModel(uint32_t frame)
+{
+    int r = g_hookAddModel ? g_hookAddModel(frame) : 0;
+    if (InterlockedIncrement(&g_hookModelCount) <= 4000)
+        LogLine("HOOK AddModel frame=0x%X -> 0x%X", frame, (unsigned)r);
+    return r;
+}
+
+static void __cdecl DdhHookSetModel2(uint32_t frame, uint32_t path, uint32_t color)
+{
+    if (InterlockedIncrement(&g_hookModelCount) <= 4000)
+        LogLine("HOOK SetModel2 frame=0x%X path=%s color=%u", frame, DdhJassText(path), color);
+    if (g_hookSetModel2) g_hookSetModel2(frame, path, color);
+}
+
+static int __cdecl DdhHookCreateFrame(uint32_t type, uint32_t name, int parent, uint32_t tpl, int id)
+{
+    int r = g_hookCreateFrame ? g_hookCreateFrame(type, name, parent, tpl, id) : 0;
+    if (InterlockedIncrement(&g_hookModelCount) <= 4000)
+        LogLine("HOOK CreateFrame tag=%s name=%s parent=0x%X tpl=%s id=%d -> 0x%X",
+                DdhJassText(type), DdhJassText(name), parent, DdhJassText(tpl), id, (unsigned)r);
+    return r;
+}
+
+static int __cdecl DdhHookCreateFrame2(uint32_t type, uint32_t name, int parent, uint32_t tpl, int id)
+{
+    int r = g_hookCreateFrame2 ? g_hookCreateFrame2(type, name, parent, tpl, id) : 0;
+    if (InterlockedIncrement(&g_hookModelCount) <= 4000)
+        LogLine("HOOK CreateFrame2 tag=%s name=%s parent=0x%X tpl=%s id=%d -> 0x%X",
+                DdhJassText(type), DdhJassText(name), parent, DdhJassText(tpl), id, (unsigned)r);
+    return r;
+}
+
+static int __cdecl DdhHookCreateFrameOld(uint32_t type, uint32_t name, int parent)
+{
+    int r = g_hookCreateFrameOld ? g_hookCreateFrameOld(type, name, parent) : 0;
+    if (InterlockedIncrement(&g_hookModelCount) <= 4000)
+        LogLine("HOOK CreateFrameOld tag=%s name=%s parent=0x%X -> 0x%X",
+                DdhJassText(type), DdhJassText(name), parent, (unsigned)r);
+    return r;
+}
+static int DdhModelHookWanted(void)
+{
+    return DdhFlagOn("hook_model", "ddh_hook_model.on", NULL);
+}
+
+static volatile LONG g_hookDone = 0;
+#define DDH_HOOK_TIMER 0xDDF4u
+
+static int DdhTryInstallModelHooks(void)
+{
+    if (g_hookDone) return 1;
+    if (!DdhModelHookWanted()) { InterlockedExchange(&g_hookDone, 1); return 1; }
+    if (!g_hookSetModel)    g_hookSetModel    = (DdhFnSetModel)(uintptr_t)FindNativeFunc("DzFrameSetModel");
+    if (!g_hookAddModel)    g_hookAddModel    = (DdhFnAddModel)(uintptr_t)FindNativeFunc("DzFrameAddModel");
+    if (!g_hookSetModel2)   g_hookSetModel2   = (DdhFnSetModel2)(uintptr_t)FindNativeFunc("DzFrameSetModel2");
+    if (!g_hookCreateFrame) g_hookCreateFrame = (DdhFnCreateFrame)(uintptr_t)FindNativeFunc("DzCreateFrameByTagName");
+    if (!g_hookCreateFrame2) g_hookCreateFrame2 = (DdhFnCreateFrame2)(uintptr_t)FindNativeFunc("DzCreateFrameByTagName2");
+    if (!g_hookCreateFrameOld) g_hookCreateFrameOld = (DdhFnCreateFrameOld)(uintptr_t)FindNativeFunc("DzCreateFrame");
+    if (!g_hookSetModel && !g_hookAddModel && !g_hookSetModel2 && !g_hookCreateFrame)
+        return 0;
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    if (g_hookSetModel)    DetourAttach((PVOID*)&g_hookSetModel, (PVOID)DdhHookSetModel);
+    if (g_hookAddModel)    DetourAttach((PVOID*)&g_hookAddModel, (PVOID)DdhHookAddModel);
+    if (g_hookSetModel2)   DetourAttach((PVOID*)&g_hookSetModel2, (PVOID)DdhHookSetModel2);
+    if (g_hookCreateFrame) DetourAttach((PVOID*)&g_hookCreateFrame, (PVOID)DdhHookCreateFrame);
+    if (g_hookCreateFrame2) DetourAttach((PVOID*)&g_hookCreateFrame2, (PVOID)DdhHookCreateFrame2);
+    if (g_hookCreateFrameOld) DetourAttach((PVOID*)&g_hookCreateFrameOld, (PVOID)DdhHookCreateFrameOld);
+    const LONG rc = DetourTransactionCommit();
+    InterlockedExchange(&g_hookDone, 1);
+    LogLine("HOOK install rc=%d byTag=0x%X byTag2=0x%X create=0x%X setModel=0x%X addModel=0x%X set2=0x%X",
+            rc, (unsigned)(uintptr_t)g_hookCreateFrame, (unsigned)(uintptr_t)g_hookCreateFrame2,
+            (unsigned)(uintptr_t)g_hookCreateFrameOld, (unsigned)(uintptr_t)g_hookSetModel,
+            (unsigned)(uintptr_t)g_hookAddModel, (unsigned)(uintptr_t)g_hookSetModel2);
+    return 1;
+}
+/* ---- 进图自检：创建 MODEL 帧 + DzFrameSetModel（%TEMP%\ddh_model_selftest.on 触发） ---- */
+#define DDH_SELFTEST_TIMER 0xDDF5u
+static volatile LONG g_selfTestArmed = 0;
+
+static int DdhSelfTestWanted(void)
+{
+    return DdhFlagOn("model_selftest", "ddh_model_selftest.on", NULL);
+}
+
+static int DdhSelfFault(const char* tag, EXCEPTION_POINTERS* ep)
+{
+    void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : 0;
+    unsigned code = (ep && ep->ExceptionRecord) ? (unsigned)ep->ExceptionRecord->ExceptionCode : 0;
+    LogLine("SELFTEST: fault %s code=%08X addr=%p", tag, code, addr);
+    return 1;
+}
+static int DdhModelSelfTest(void)
+{
+    typedef int  (__cdecl* FnCreate)(uint32_t, uint32_t, int, uint32_t, int);
+    typedef int  (__cdecl* FnGetUI)(void);
+    typedef void (__cdecl* FnSetPoint)(int, int, int, int, const float*, const float*);
+    typedef void (__cdecl* FnSetSize)(int, const float*, const float*);
+    typedef int  (__cdecl* FnAddModel)(int);
+    typedef void (__cdecl* FnSetModel2)(int, uint32_t, int);
+    typedef void (__cdecl* FnSetScale)(int, const float*);
+    typedef void (__cdecl* FnSetModelSize)(int, const float*);
+    typedef void (__cdecl* FnSetModelPos)(int, const float*, const float*, const float*);
+    typedef void (__cdecl* FnCamSrc)(int, const float*, const float*, const float*);
+    typedef void (__cdecl* FnCamTgt)(int, const float*, const float*, const float*);
+    typedef void (__cdecl* FnShow)(int, int);
+
+    FnCreate create = (FnCreate)(uintptr_t)FindNativeFunc("DzCreateFrameByTagName");
+    FnGetUI getUI = (FnGetUI)(uintptr_t)FindNativeFunc("DzGetGameUI");
+    FnSetPoint setPoint = (FnSetPoint)(uintptr_t)FindNativeFunc("DzFrameSetPoint");
+    FnSetSize setSize = (FnSetSize)(uintptr_t)FindNativeFunc("DzFrameSetSize");
+    FnAddModel addModel = (FnAddModel)(uintptr_t)FindNativeFunc("DzFrameAddModel");
+    FnSetModel2 setModel2 = (FnSetModel2)(uintptr_t)FindNativeFunc("DzFrameSetModel2");
+    FnSetScale setScale = (FnSetScale)(uintptr_t)FindNativeFunc("DzFrameSetScale");
+    FnSetModelSize setModelSize = (FnSetModelSize)(uintptr_t)FindNativeFunc("DzFrameSetModelSize");
+    FnSetModelPos setModelPos = (FnSetModelPos)(uintptr_t)FindNativeFunc("DzFrameSetModelPosition");
+    FnCamSrc camSrc = (FnCamSrc)(uintptr_t)FindNativeFunc("DzFrameSetModelCameraSource");
+    FnCamTgt camTgt = (FnCamTgt)(uintptr_t)FindNativeFunc("DzFrameSetModelCameraTarget");
+    FnShow show = (FnShow)(uintptr_t)FindNativeFunc("DzFrameShow");
+    LogLine("SELFTEST: enter create=0x%X ui=0x%X point=0x%X size=0x%X add=0x%X set2=0x%X",
+            (unsigned)(uintptr_t)create, (unsigned)(uintptr_t)getUI, (unsigned)(uintptr_t)setPoint,
+            (unsigned)(uintptr_t)setSize, (unsigned)(uintptr_t)addModel, (unsigned)(uintptr_t)setModel2);
+    if (!create || !getUI || !setPoint || !setSize || !addModel || !setModel2) return 1;
+
+    int ui = 0;
+    __try { ui = getUI(); } __except (EXCEPTION_EXECUTE_HANDLER) { ui = 0; }
+    if (!ui) { LogLine("SELFTEST: no ui yet"); return 0; }
+    const LONG sstart = g_ddhGameClockStart;
+    if (!sstart || (DWORD)(GetTickCount() - (DWORD)sstart) < 4000u) { LogLine("SELFTEST: wait session start=%ld age=%lu", (long)sstart, (unsigned long)(sstart ? (GetTickCount() - (DWORD)sstart) : 0)); return 0; }
+
+
+    int panel = 0;
+    DWORD ex = 0;
+    DdhModel2Active();  /* 解析 DzLoadToc 等 native，自检要覆盖真实链路 */
+    __try
+    {
+        DdhModel2LoadToc();
+        panel = create(DdhMakeJassString("BACKDROP"), DdhMakeJassString("ddhSelfFrame"), ui, DdhMakeJassString("DDHModelSlot"), 0);
+        {
+            int setTex = (int)FindNativeFunc("DzFrameSetTexture");
+            LogLine("SELFTEST: setTex=0x%X", (unsigned)setTex);
+            if (setTex && panel)
+                ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)setTex)(panel, DdhMakeJassString("Textures\\Black32.blp"), 0);
+        }
+    }
+    __except (DdhSelfFault("create-frame", GetExceptionInformation())) { ex = GetExceptionCode(); }
+    LogLine("SELFTEST: panel=0x%X exc=%08X", panel, (unsigned)ex);
+    float sx = 0.0f, sy = 0.10f, sw = 0.30f, sh = 0.30f;
+    ex = 0;
+    __try { setPoint(panel, 4, ui, 4, &sx, &sy); }
+    __except (DdhSelfFault("panel-point", GetExceptionInformation())) { ex = GetExceptionCode(); }
+    LogLine("SELFTEST: panel point exc=%08X", (unsigned)ex);
+    ex = 0;
+    __try { setSize(panel, &sw, &sh); if (show) show(panel, 1); }
+    __except (DdhSelfFault("panel-size", GetExceptionInformation())) { ex = GetExceptionCode(); }
+    LogLine("SELFTEST: panel size exc=%08X", (unsigned)ex);
+
+    int ctrl = 0;
+    ex = 0;
+    __try { ctrl = addModel(panel); }
+    __except (DdhSelfFault("addmodel", GetExceptionInformation())) { ex = GetExceptionCode(); }
+    LogLine("SELFTEST: ctrl=0x%X exc=%08X", ctrl, (unsigned)ex);
+    if (!ctrl) return 1;
+
+    ex = 0;
+    __try
+    {
+        float sx2 = 0.0f, sy2 = 0.10f, sw2 = 0.30f, sh2 = 0.30f, scl = 1.5f;
+        float msz = 1.0f, px = 0.0f, py = 0.0f, pz = -50.0f;
+        float cx = 90.0f, cy = 0.0f, cz = 45.0f, tx = 0.0f, ty = 0.0f, tz = 0.0f;
+        setPoint(ctrl, 4, ui, 4, &sx2, &sy2);
+        setSize(ctrl, &sw2, &sh2);
+        setModel2(ctrl, DdhMakeJassString("units\\human\\HeroMountainKing\\HeroMountainKing.mdx"), 0);
+        if (setScale) setScale(ctrl, &scl);
+        if (setModelSize) setModelSize(ctrl, &msz);
+        if (setModelPos) setModelPos(ctrl, &px, &py, &pz);
+        if (camSrc) camSrc(ctrl, &cx, &cy, &cz);
+        if (camTgt) camTgt(ctrl, &tx, &ty, &tz);
+    }
+    __except (DdhSelfFault("ctrl-setup", GetExceptionInformation())) { ex = GetExceptionCode(); }
+    DdhModel2LogState("selftest", ctrl);
+    LogLine("SELFTEST: ctrl setup exc=%08X", (unsigned)ex);
+    return 1;
+}
+static void DdhMaybeStartSelfTest(void)
+{
+    if (g_selfTestArmed || !g_gameWnd) return;
+    if (!DdhSelfTestWanted()) return;
+    InterlockedExchange(&g_selfTestArmed, 1);
+    SetTimer(g_gameWnd, DDH_SELFTEST_TIMER, 3000u, NULL);
+    LogLine("SELFTEST: timer armed");
+}
 static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == VK_ESCAPE)
@@ -4543,13 +5471,53 @@ static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     }
 
+    if (msg == WM_TIMER && wp == DDH_SELFTEST_TIMER)
+    {
+        int done = 0;
+        __try { done = DdhModelSelfTest(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { done = 1; LogLine("SELFTEST: exception %08X", (unsigned)GetExceptionCode()); }
+        if (done) KillTimer(hwnd, DDH_SELFTEST_TIMER);
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wp == DDH_HOOK_TIMER)
+    {
+        if (DdhTryInstallModelHooks())
+            KillTimer(hwnd, DDH_HOOK_TIMER);
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wp == DDH_MAP_SCAN_TIMER)
+    {
+        KillTimer(hwnd, DDH_MAP_SCAN_TIMER);
+        if (InterlockedCompareExchange(&g_ddhMapScanStarted, 1, 0) == 0)
+        {
+            HANDLE th = CreateThread(NULL, 0, DdhMapScanThread, NULL, 0, NULL);
+            if (th) CloseHandle(th);
+        }
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wp == DDH_MODEL2_TEST_TIMER)
+    {
+        KillTimer(hwnd, DDH_MODEL2_TEST_TIMER);
+        __try { DdhModel2PanelSelfTest(); }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            LogLine("M2TEST: 自检异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+        }
+        return 0;
+    }
+
     if (msg == DDH_WM_DAMAGE_DEFERRED)
     {
+        DdhSetPhase(3);
         __try { DdhProcessDeferred(); }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
             LogLine("Damage deferred processing failed: %08X", (unsigned)GetExceptionCode());
         }
+        DdhSetPhase(4);
         return 0;
     }
 
@@ -4574,6 +5542,17 @@ static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         : DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+/* panel + model2 自检：临时目录有 ddh_model2_panel_test.on 时挂一次性定时器。 */
+static void DdhMaybeStartModel2Test(void)
+{
+    static volatile LONG started = 0;
+    if (!g_gameWnd || started) return;
+    if (!DdhModel2TestWanted()) return;
+    if (InterlockedCompareExchange(&started, 1, 0) != 0) return;
+    SetTimer(g_gameWnd, DDH_MODEL2_TEST_TIMER, 1500u, NULL);
+    LogLine("M2TEST: timer armed");
+}
+
 /* 找到（或重新找到）游戏窗口并挂上我们的窗口过程。返�?1 = 可用�?*/
 static int DdhEnsureGameWnd(void)
 {
@@ -4590,6 +5569,11 @@ static int DdhEnsureGameWnd(void)
             if (InterlockedIncrement(&g_wndLogCount) <= 8)
                 LogLine("热键：窗口过程被游戏改回，已重新挂上（窗口 %p）", (void*)g_gameWnd);
         }
+        DdhMaybeStartModel2Test();
+    DdhMaybeStartMapScan();
+    DdhMaybeStartSelfTest();
+    if (DdhModelHookWanted() && !g_hookDone && g_gameWnd)
+        SetTimer(g_gameWnd, DDH_HOOK_TIMER, 1500u, NULL);
         return g_prevWndProc ? 1 : 0;
     }
 
@@ -4624,6 +5608,11 @@ static int DdhEnsureGameWnd(void)
     if (InterlockedIncrement(&g_wndLogCount) <= 8)
         LogLine("热键：已挂到游戏窗口 %p（类=%s「%s」，%s 版），动作会立刻在游戏线程执行（不再等伤害事件）",
                 (void*)g_gameWnd, g_wndClass, g_wndTitle, g_wndUnicode ? "Unicode/W" : "ANSI/A");
+    DdhMaybeStartModel2Test();
+    DdhMaybeStartMapScan();
+    DdhMaybeStartSelfTest();
+    if (DdhModelHookWanted() && !g_hookDone && g_gameWnd)
+        SetTimer(g_gameWnd, DDH_HOOK_TIMER, 1500u, NULL);
     return 1;
 }
 
@@ -4697,6 +5686,12 @@ static void DdhProcessDeferred(void)
     __try
     {
         DdhProcessPending();
+        if (InterlockedExchange(&g_selfTestRequest, 0))
+        {
+            LogLine("SELFTEST: run in damage path");
+            __try { DdhModelSelfTest(); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { LogLine("SELFTEST: outer exception %08X", (unsigned)GetExceptionCode()); }
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -4767,20 +5762,13 @@ static int DdhEngineProbeOn(void)
 {
     if (g_engineProbe != 0) return g_engineProbe > 0;
 
-    int on = 0;
-    char buf[32] = { 0 };
-    const DWORD n = GetEnvironmentVariableA("DDH_ENGINE_PROBE", buf, (DWORD)sizeof(buf));
-    if (n > 0 && n < (DWORD)sizeof(buf))
-        on = !(_stricmp(buf, "0") == 0 || _stricmp(buf, "false") == 0 ||
-               _stricmp(buf, "no") == 0 || _stricmp(buf, "off") == 0);
-    else
-        on = DdhEngineProbeFlagFile() ? 1 : 0;
+    const int on = DdhFlagOn("engine_probe", "ddh_engineprobe.on", "DDH_ENGINE_PROBE");
 
     g_engineProbe = on ? 1 : -1;
     if (on)
         LogLine("引擎探针：已开启（%s）——每次伤害只多读两次内存，不改统计；"
                 "日志形如“引擎探针[n] depth=.. 原始=.. 入口+0x30=.. 出口+0x30=.. 地图首值=.. 取次=..”",
-                (n > 0 && n < (DWORD)sizeof(buf)) ? "DDH_ENGINE_PROBE" : "ddh_engineprobe.on");
+                "app_settings.engine_probe");
     return on;
 }
 
@@ -5501,6 +6489,7 @@ static DWORD WINAPI DdhHookInstallThread(LPVOID)
     uint32_t attempt = 0;
     for (;;)
     {
+        if (InterlockedCompareExchange(&g_stopAll, 0, 0) != 0) return 0;
         ++attempt;
         if (g_shm) g_shm->hdr.reserved[4] = attempt;
         if (InstallHook())
@@ -5769,6 +6758,7 @@ static DWORD WINAPI DdhScanWatchThread(LPVOID)
     for (;;)
     {
         Sleep(2000);
+        if (InterlockedCompareExchange(&g_stopAll, 0, 0) != 0) return 0;
         if (GetFileAttributesA(flag) == INVALID_FILE_ATTRIBUTES) continue;
         LogLine("key扫描：收到触发文件，开始扫描本进程内存");
         DeleteFileA(flag);
@@ -5793,6 +6783,7 @@ static DWORD WINAPI DdhStartupThread(LPVOID)
     /* �?JAPI 插件加载；key 在地图脚本初始化时读取，必须赶在它之前�?*/
     for (int i = 0; i < 2400 && InterlockedCompareExchange(&g_kkHookDone, 0, 0) == 0; ++i)
     {
+        if (InterlockedCompareExchange(&g_stopAll, 0, 0) != 0) return 0;
         DdhTryInstallKkHook();
         if (InterlockedCompareExchange(&g_kkHookDone, 0, 0) != 0) break;
         Sleep(50);
@@ -5805,6 +6796,7 @@ static DWORD WINAPI DdhStartupThread(LPVOID)
 /* Keep the original three-second bootstrap delay now that the full hook is
    linked directly into ddh.dll. This lets WFE finish enumerating additional
    libraries before the local event ring and game.dll patching begin. */
+
 static DWORD WINAPI DdhCoreAttachThread(LPVOID)
 {
     Sleep(3000);
@@ -5823,23 +6815,63 @@ static DWORD WINAPI DdhCoreAttachThread(LPVOID)
         }
         else
         {
-            HANDLE hookThread = CreateThread(NULL, 0, DdhHookInstallThread, NULL, 0, NULL);
-            if (hookThread) CloseHandle(hookThread);
+            g_hookInstallThread = CreateThread(NULL, 0, DdhHookInstallThread, NULL, 0, NULL);
+            if (g_hookInstallThread) { CloseHandle(g_hookInstallThread); g_hookInstallThread = NULL; }
         }
-        HANDLE startupThread = CreateThread(NULL, 0, DdhStartupThread, NULL, 0, NULL);
-        if (startupThread) CloseHandle(startupThread);
-        HANDLE scanThread = CreateThread(NULL, 0, DdhScanWatchThread, NULL, 0, NULL);
-        if (scanThread) CloseHandle(scanThread);
+        g_startupThread = CreateThread(NULL, 0, DdhStartupThread, NULL, 0, NULL);
+        if (g_startupThread) { CloseHandle(g_startupThread); g_startupThread = NULL; }
+        g_scanWatchThread = CreateThread(NULL, 0, DdhScanWatchThread, NULL, 0, NULL);
+        if (g_scanWatchThread) { CloseHandle(g_scanWatchThread); g_scanWatchThread = NULL; }
     }
     return 0;
+}
+
+static void DdhStopHotkeyThread(void)
+{
+    if (InterlockedCompareExchange(&g_ddhHkStarted, 0, 0) == 0) return;
+    InterlockedExchange(&g_ddhHkStop, 1);
+    if (g_ddhHkThreadId) PostThreadMessageA(g_ddhHkThreadId, WM_QUIT, 0, 0);
+    if (g_ddhHkThread)
+    {
+        WaitForSingleObject(g_ddhHkThread, 500);
+        CloseHandle(g_ddhHkThread);
+        g_ddhHkThread = NULL;
+    }
+    InterlockedExchange(&g_ddhHkStarted, 0);
+}
+
+static void DdhShutdownOnDetach(void)
+{
+    DdhStopHotkeyThread();
+    DdhRestoreGameWnd();
+
+    if (g_hooked && g_hookAt)
+    {
+        DWORD old = 0;
+        if (VirtualProtect(g_hookAt, 8, PAGE_EXECUTE_READWRITE, &old))
+        {
+            memcpy(g_hookAt, g_saved, STEAL);
+            FlushInstructionCache(GetCurrentProcess(), g_hookAt, 8);
+            VirtualProtect(g_hookAt, 16, old, &old);
+        }
+        g_hooked = false;
+    }
+
+    DdhDbStop();
+    g_shm = &g_localRing;
+    if (g_instanceMutex) { CloseHandle(g_instanceMutex); g_instanceMutex = NULL; }
 }
 
 BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
-        g_self = mod;
+        LogLine("ddh build marker %s", DDH_BUILD_TAG);
+        SetUnhandledExceptionFilter(DdhCrashFilter);
+        DdhSetPhase(100);
         DisableThreadLibraryCalls(mod);
+        GetSystemTimeAsFileTime(&g_moduleLoadTime);
+        LogLine("ddh build marker %s", DDH_BUILD_TAG);
 
         char mutexName[96] = { 0 };
         DdhSprintf(mutexName, sizeof(mutexName),
@@ -5859,36 +6891,7 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID)
     }
     else if (reason == DLL_PROCESS_DETACH)
     {
-        /* v9：先让热键线程退出并注销热键（否则组合键会一直粘在本进程上） */
-        if (InterlockedCompareExchange(&g_ddhHkStarted, 0, 0) != 0)
-        {
-            InterlockedExchange(&g_ddhHkStop, 1);
-            if (g_ddhHkThreadId) PostThreadMessageA(g_ddhHkThreadId, WM_QUIT, 0, 0);
-            if (g_ddhHkThread)
-            {
-                WaitForSingleObject(g_ddhHkThread, 300);
-                CloseHandle(g_ddhHkThread);
-                g_ddhHkThread = NULL;
-            }
-        }
-
-        /* v12：先还原窗口过程（否则窗口还指着我们的代码，卸载后再有任何消息就崩） */
-        DdhRestoreGameWnd();
-
-        /* 卸钩：把原来�?6 字节写回�?*/
-        if (g_hooked && g_hookAt)
-        {
-            DWORD old = 0;
-            if (VirtualProtect(g_hookAt, 8, PAGE_EXECUTE_READWRITE, &old))
-            {
-                memcpy(g_hookAt, g_saved, STEAL);
-                FlushInstructionCache(GetCurrentProcess(), g_hookAt, 8);
-                VirtualProtect(g_hookAt, 16, old, &old);
-                LogLine("已卸钩");
-            }
-        }
-        g_shm = &g_localRing;
-        if (g_instanceMutex) { CloseHandle(g_instanceMutex); g_instanceMutex = NULL; }
+        DdhShutdownOnDetach();
     }
     return TRUE;
 }

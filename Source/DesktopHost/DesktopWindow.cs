@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -14,12 +14,23 @@ internal sealed class DesktopWindow : Form
     public event Action? Ready;
 
     private const string AppHost = "ddh-desktop.local";
-    private readonly DesktopRuntime _runtime = new();
+    private DesktopRuntime? _runtime;
+
+    private DesktopRuntime Runtime => _runtime ??= new DesktopRuntime();
     private readonly WebView2 _web = new()
     {
         Dock = DockStyle.Fill,
-        Visible = true,
+        Visible = false,
         DefaultBackgroundColor = Color.FromArgb(17, 18, 15),
+    };
+    private readonly Label _loading = new()
+    {
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.MiddleCenter,
+        Text = "正在加载伤害数据…",
+        ForeColor = Color.FromArgb(164, 158, 142),
+        BackColor = Color.FromArgb(17, 18, 15),
+        Font = new Font("Microsoft YaHei UI", 10.0f),
     };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
     private readonly JsonSerializerOptions _json = new()
@@ -37,7 +48,7 @@ internal sealed class DesktopWindow : Form
 
     public DesktopWindow()
     {
-        UpdateWindowTitle();
+        Text = "魔兽死亡结算 Vue Desktop";
         Width = 1360;
         Height = 860;
         FormBorderStyle = FormBorderStyle.None;
@@ -46,11 +57,13 @@ internal sealed class DesktopWindow : Form
         BackColor = Color.FromArgb(17, 18, 15);
         ForeColor = Color.Gainsboro;
         Controls.Add(_web);
+        Controls.Add(_loading);
+        _loading.BringToFront();
 
         FormClosed += (_, _) =>
         {
             _timer.Stop();
-            _runtime.Dispose();
+            _runtime?.Dispose();
         };
         Resize += (_, _) => PostWindowState();
         _timer.Tick += (_, _) => QueueSnapshot();
@@ -74,7 +87,7 @@ internal sealed class DesktopWindow : Form
 
     private void UpdateWindowTitle()
     {
-        Text = _runtime.UiLanguage switch
+        Text = Runtime.UiLanguage switch
         {
             "RU" => "Сводка смертей War3",
             "SE" => "War3 Dödssammanfattning",
@@ -111,7 +124,6 @@ internal sealed class DesktopWindow : Form
         _startupInitialized = true;
         BeginInvoke(new Action(async () =>
         {
-            await Task.Delay(80);
             await InitializeWebAsync();
         }));
     }
@@ -120,6 +132,9 @@ internal sealed class DesktopWindow : Form
     {
         try
         {
+            // The window is already visible; load settings and the WebView2 page now.
+            UpdateWindowTitle();
+
             string data = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "War3DeathSettlement",
@@ -152,6 +167,7 @@ internal sealed class DesktopWindow : Form
                     return;
                 }
                 Log.Write("Vue 桌面页面加载完成");
+                _loading.Visible = false;
                 _web.Visible = true;
                 _webReady = true;
                 QueueSnapshot();
@@ -344,7 +360,7 @@ internal sealed class DesktopWindow : Form
                 {
                     try
                     {
-                        var items = _runtime.ListHistory().Select(x => new
+                        var items = Runtime.ListHistory().Select(x => new
                         {
                             sessionId = x.SessionId,
                             mapName = x.MapName,
@@ -379,7 +395,7 @@ internal sealed class DesktopWindow : Form
                     try
                     {
                         _viewingSession = sessionId;
-                        SettlementSnapshot snapshot = _runtime.BuildHistorySnapshot(sessionId);
+                        SettlementSnapshot snapshot = Runtime.BuildHistorySnapshot(sessionId);
                         PostSnapshot(snapshot, force: true);
                         PostCommandResult(true, "");
                     }
@@ -408,10 +424,28 @@ internal sealed class DesktopWindow : Form
         {
             if (action == "settings-save")
             {
-                _runtime.SaveUiSettings(
+                Runtime.SaveUiSettings(
                     JsonBool(root, "showInGameDeathSummary", fallback: true),
                     JsonString(root, "language"),
                     JsonString(root, "skin"));
+                Runtime.SaveAdvancedSettings(
+                    (int)JsonLong(root, "intervalMs", 50),
+                    JsonBool(root, "autoAttach", fallback: true),
+                    JsonString(root, "forceVersion"),
+                    JsonBool(root, "readPluginLog", fallback: true),
+                    JsonString(root, "pluginLogPath"),
+                    JsonString(root, "ignoreUnitNames"),
+                    JsonString(root, "allySlots"),
+                    JsonBool(root, "debugLog", fallback: false),
+                    JsonBool(root, "modelEnabled", fallback: true),
+                    JsonBool(root, "modelSelftest", fallback: false),
+                    JsonBool(root, "modelPanelTest", fallback: false),
+                    JsonBool(root, "mapScan", fallback: false),
+                    JsonBool(root, "hookModel", fallback: false),
+                    JsonBool(root, "engineProbe", fallback: false));
+                Runtime.SaveModelSettings(
+                    JsonString(root, "modelCam"),
+                    (int)JsonLong(root, "modelGlowSlot", -1));
                 UpdateWindowTitle();
             }
             PostSettingsState(saved: action == "settings-save");
@@ -432,13 +466,28 @@ internal sealed class DesktopWindow : Form
             error,
             settings = new
             {
-                showInGameDeathSummary = _runtime.ShowInGameDeathSummary,
-                language = _runtime.UiLanguage,
-                skin = _runtime.UiSkin,
+                showInGameDeathSummary = Runtime.ShowInGameDeathSummary,
+                language = Runtime.UiLanguage,
+                skin = Runtime.UiSkin,
+                debugLog = Runtime.DebugLog,
+                intervalMs = Runtime.IntervalMs,
+                autoAttach = Runtime.AutoAttach,
+                forceVersion = Runtime.ForceVersion,
+                readPluginLog = Runtime.ReadPluginLog,
+                pluginLogPath = Runtime.PluginLogPath,
+                ignoreUnitNames = Runtime.IgnoreUnitNames,
+                allySlots = Runtime.AllySlots,
+                modelEnabled = Runtime.ModelEnabled,
+                modelSelftest = Runtime.ModelSelftest,
+                modelPanelTest = Runtime.ModelPanelTest,
+                mapScan = Runtime.MapScan,
+                hookModel = Runtime.HookModel,
+                engineProbe = Runtime.EngineProbe,
+                modelCam = Runtime.ModelCam,
+                modelGlowSlot = Runtime.ModelGlowSlot,
             },
         });
     }
-
     private void RunDataCommand(JsonElement root, string action)
     {
         string sessionId = JsonString(root, "sessionId");
@@ -542,6 +591,35 @@ internal sealed class DesktopWindow : Form
             }
             PostMessage(result);
         });
+        if (action == "logs-recent")
+        {
+            Task.Run(() =>
+            {
+                var lines = new List<object>();
+                try
+                {
+                    using SqliteConnection? conn = SqliteConnection.Open(DdhEventDb.FixedPath, out string openError);
+                    if (conn != null)
+                    {
+                        conn.Query(
+                            "SELECT ts, msg FROM app_logs ORDER BY id DESC LIMIT 300;",
+                            Array.Empty<object>(),
+                            row => lines.Add(new { ts = row.GetInt64(0), msg = row.GetString(1) }),
+                            out _);
+                    }
+                    else
+                    {
+                        lines.Add(new { ts = 0L, msg = openError });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lines.Add(new { ts = 0L, msg = "读取日志失败：" + ex.Message });
+                }
+                lines.Reverse();
+                PostMessage(new { type = "logs-state", lines });
+            });
+        }
     }
 
     private static string JsonString(JsonElement root, string name)
@@ -590,7 +668,7 @@ internal sealed class DesktopWindow : Form
         {
             try
             {
-                SettlementSnapshot snapshot = _runtime.BuildLiveSnapshot();
+                SettlementSnapshot snapshot = Runtime.BuildLiveSnapshot();
                 PostSnapshot(snapshot);
             }
             catch (Exception ex)

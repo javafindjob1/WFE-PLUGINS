@@ -1,7 +1,8 @@
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+﻿import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { emptySnapshot } from './format'
 import { t } from './i18n'
 import type {
+  LogLine,
   AppLanguage,
   AppSkin,
   AppSettings,
@@ -73,6 +74,8 @@ export function useSnapshot() {
   const settlementDetailError = ref('')
   const windowMaximized = ref(false)
   const settings = ref<AppSettings | null>(null)
+  const logs = ref<LogLine[]>([])
+  const logsLoading = ref(false)
   const settingsLoading = ref(false)
   const settingsSaving = ref(false)
   const settingsSaved = ref(false)
@@ -96,6 +99,7 @@ export function useSnapshot() {
       maximized?: boolean
       saved?: boolean
       settings?: AppSettings
+      lines?: LogLine[]
     } | null
     if (!value) return
 
@@ -109,6 +113,11 @@ export function useSnapshot() {
       settingsLoading.value = false
       settingsSaving.value = false
       settingsSaved.value = Boolean(value.saved)
+      return
+    }
+    if (value.type === 'logs-state') {
+      logs.value = (value.lines ?? []) as LogLine[]
+      logsLoading.value = false
       return
     }
     if (value.type === 'history-list') {
@@ -228,6 +237,10 @@ export function useSnapshot() {
   const requestHistory = () => command('history-list')
   const loadHistory = (sessionId: string) => command('history-load', { sessionId })
   const resumeLive = () => command('resume-live')
+  const requestLogs = () => {
+    logsLoading.value = true
+    post({ type: 'dss-command', action: 'logs-recent' })
+  }
   const requestSettings = () => {
     settingsLoading.value = true
     settingsSaving.value = false
@@ -239,6 +252,24 @@ export function useSnapshot() {
     showInGameDeathSummary: boolean,
     language: AppLanguage,
     skin: AppSkin,
+    model: {
+      debugLog: boolean
+      intervalMs: number
+      autoAttach: boolean
+      forceVersion: string
+      readPluginLog: boolean
+      pluginLogPath: string
+      ignoreUnitNames: string
+      allySlots: string
+      modelEnabled: boolean
+      modelSelftest: boolean
+      modelPanelTest: boolean
+      mapScan: boolean
+      hookModel: boolean
+      engineProbe: boolean
+      modelCam: string
+      modelGlowSlot: number
+    },
   ) => {
     settingsSaving.value = true
     settingsSaved.value = false
@@ -249,6 +280,7 @@ export function useSnapshot() {
       showInGameDeathSummary,
       language,
       skin,
+      ...model,
     })
   }
 
@@ -281,6 +313,9 @@ export function useSnapshot() {
     settingsSaving,
     settingsSaved,
     settingsError,
+    requestLogs,
+    logs,
+    logsLoading,
     requestSettings,
     saveSettings,
   }

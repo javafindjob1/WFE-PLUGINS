@@ -1,4 +1,4 @@
-/* ===========================================================================
+﻿/* ===========================================================================
    ddh：把伤害明细写进 SQLite（sqlite3 静态编进 ddh.dll）
    ---------------------------------------------------------------------------
    · 伤害钩子只填共享事件环，绝不做文件/数据库 I/O；
@@ -22,6 +22,7 @@ typedef int  (__cdecl *pfn_sqlite3_reset)(sqlite3_stmt*);
 typedef int  (__cdecl *pfn_sqlite3_clear_bindings)(sqlite3_stmt*);
 typedef int  (__cdecl *pfn_sqlite3_finalize)(sqlite3_stmt*);
 typedef int  (__cdecl *pfn_sqlite3_column_int)(sqlite3_stmt*, int);
+typedef const unsigned char* (__cdecl *pfn_sqlite3_column_text)(sqlite3_stmt*, int);
 typedef const char* (__cdecl *pfn_sqlite3_errmsg)(sqlite3*);
 
 #define DDH_SQLITE_OK   0
@@ -42,6 +43,7 @@ static pfn_sqlite3_reset          g_sqlReset = NULL;
 static pfn_sqlite3_clear_bindings g_sqlClear = NULL;
 static pfn_sqlite3_finalize       g_sqlFinalize = NULL;
 static pfn_sqlite3_column_int     g_sqlColumnInt = NULL;
+static pfn_sqlite3_column_text    g_sqlColumnText = NULL;
 static pfn_sqlite3_errmsg         g_sqlErrmsg = NULL;
 
 static sqlite3*      g_db = NULL;
@@ -89,6 +91,8 @@ struct DdhDbRow
 
 #define DDH_DB_MAX_SESSIONS 50
 static volatile LONG g_dbThreadStarted = 0;
+static volatile LONG g_dbStop = 0;
+static HANDLE        g_dbThread = NULL;
 
 typedef struct DdhDbSessionKey
 {
@@ -140,6 +144,38 @@ static void DdhDbBuildPath(char* out, size_t cap)
 
 static int DdhDbLoad(void);
 
+
+/* 读文本型 app_settings（用于相机这一类多值配置）。返回 1=取到。 */
+static int DdhDbReadAppSettingText(const char* key, char* out, size_t cap)
+{
+    if (!key || !key[0] || !out || cap == 0 || !DdhDbLoad()) return 0;
+    out[0] = 0;
+    char path[MAX_PATH] = { 0 };
+    DdhDbBuildPath(path, sizeof(path));
+
+    sqlite3* db = NULL;
+    if (g_sqlOpen(path, &db, 1 | 0x10000, NULL) != DDH_SQLITE_OK || !db)
+    {
+        if (db) g_sqlClose(db);
+        return 0;
+    }
+
+    int ok = 0;
+    sqlite3_stmt* st = NULL;
+    if (g_sqlPrepare(db, "SELECT value FROM app_settings WHERE key=?1;",
+                     -1, &st, NULL) == DDH_SQLITE_OK && st)
+    {
+        g_sqlBindText(st, 1, key, -1, DDH_SQLITE_TRANSIENT);
+        if (g_sqlStep(st) == DDH_SQLITE_ROW)
+        {
+            const char* v = (const char*)g_sqlColumnText(st, 0);
+            if (v) { strncpy_s(out, cap, v, _TRUNCATE); ok = 1; }
+        }
+    }
+    if (st) g_sqlFinalize(st);
+    g_sqlClose(db);
+    return ok;
+}
 static int DdhDbReadAppSettingInt(const char* key, int defaultValue)
 {
     if (!key || !key[0] || !DdhDbLoad()) return defaultValue;
@@ -182,6 +218,7 @@ static int DdhDbLoad(void)
     g_sqlClear      = (pfn_sqlite3_clear_bindings)&sqlite3_clear_bindings;
     g_sqlFinalize   = (pfn_sqlite3_finalize)&sqlite3_finalize;
     g_sqlColumnInt  = (pfn_sqlite3_column_int)&sqlite3_column_int;
+    g_sqlColumnText = (pfn_sqlite3_column_text)&sqlite3_column_text;
     g_sqlErrmsg     = (pfn_sqlite3_errmsg)&sqlite3_errmsg;
     return 1;
 }
@@ -316,6 +353,35 @@ static int DdhDbOpen(void)
     g_sqlExec(db, schema, NULL, NULL, &err);
     if (err) { g_sqlExec(db, "ROLLBACK;", NULL, NULL, NULL); }
 
+
+    /* 运行日志表：所有日志写进 SQLite，不再依赖 %TEMP% 文本文件。 */
+    g_sqlExec(db,
+        "CREATE TABLE IF NOT EXISTS app_logs("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "ts INTEGER NOT NULL,"
+        "level INTEGER NOT NULL DEFAULT 0,"
+        "tag TEXT NOT NULL DEFAULT 'ddh',"
+        "msg TEXT NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_app_logs_ts ON app_logs(ts);",
+        NULL, NULL, NULL);
+    /* 模型帧调试键：默认值与代码里的内置值一致，用户可在 DB 里改。 */
+    g_sqlExec(db,
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_api_mode','1');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_api_a3','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_api_a4','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_tex_index','-1');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_glow_slot','-1');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_cam','52.78 0 85.04 0 0 90.87 1.0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_cam_auto','1');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('debug_log','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_enabled','1');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_selftest','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model2_panel_test','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('map_scan','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('hook_model','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('engine_probe','0');",
+        NULL, NULL, NULL);
+
     /* 清掉旧版本产生的空会话：只有实际事件/单位/结算才进入历史列表。 */
     g_sqlExec(db,
         "DELETE FROM game_sessions WHERE session_id NOT IN ("
@@ -378,6 +444,70 @@ static uint32_t g_dbRingSeq = 0;
 
 static DdhDbSettleRegistry g_dbSettle;
 static char          g_dbSettleSession[24] = { 0 };
+
+
+/* ---- 运行日志：内存环形缓冲 + 批量写 app_logs ----
+   LogLine 只做格式化并入队；真正的写库在 DdhDbLogFlush（由定时器调用）。 */
+#define DDH_LOG_RING 512
+#define DDH_LOG_LEN  200
+static char g_ddhLogRing[DDH_LOG_RING][DDH_LOG_LEN];
+static volatile LONG g_ddhLogHead = 0;
+static volatile LONG g_ddhLogTail = 0;
+
+static void DdhDbLogPush(const char* msg)
+{
+    if (!msg || !msg[0]) return;
+    const LONG head = InterlockedIncrement(&g_ddhLogHead) - 1;
+    if (head - g_ddhLogTail >= DDH_LOG_RING) return;   /* 满则丢，绝不阻塞游戏线程 */
+    strncpy_s(g_ddhLogRing[head % DDH_LOG_RING], DDH_LOG_LEN, msg, _TRUNCATE);
+}
+
+static uint64_t DdhDbNowMs(void)
+{
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (uint64_t)(u.QuadPart / 10000ULL) - 11644473600000ULL;
+}
+
+static void DdhDbLogFlush(void)
+{
+    if (!DdhDbLoad()) return;
+    const LONG head = g_ddhLogHead;
+    LONG tail = g_ddhLogTail;
+    if (head <= tail) return;
+    if (head - tail > DDH_LOG_RING) tail = head - DDH_LOG_RING;
+
+    char path[MAX_PATH] = { 0 };
+    DdhDbBuildPath(path, sizeof(path));
+    sqlite3* db = NULL;
+    if (g_sqlOpen(path, &db, 1 | 0x10000, NULL) != DDH_SQLITE_OK || !db) { if (db) g_sqlClose(db); return; }
+
+    sqlite3_stmt* st = NULL;
+    if (g_sqlPrepare(db, "INSERT INTO app_logs(ts,level,tag,msg) VALUES(?1,0,'ddh',?2);",
+                     -1, &st, NULL) == DDH_SQLITE_OK && st)
+    {
+        g_sqlExec(db, "BEGIN;", NULL, NULL, NULL);
+        const uint64_t now = DdhDbNowMs();
+        for (LONG i = tail; i < head; ++i)
+        {
+            g_sqlBindI64(st, 1, (long long)now);
+            g_sqlBindText(st, 2, g_ddhLogRing[i % DDH_LOG_RING], -1, DDH_SQLITE_TRANSIENT);
+            g_sqlStep(st);
+            g_sqlReset(st);
+            g_sqlClear(st);
+        }
+        g_sqlExec(db, "COMMIT;", NULL, NULL, NULL);
+        g_sqlFinalize(st);
+        g_ddhLogTail = head;
+    }
+    /* 只保留最近 20000 条 */
+    g_sqlExec(db, "DELETE FROM app_logs WHERE id NOT IN (SELECT id FROM app_logs ORDER BY id DESC LIMIT 20000);",
+              NULL, NULL, NULL);
+    g_sqlClose(db);
+}
 
 static DdhDbSettleAcc* DdhDbSettleGet(uint32_t victim, uint32_t code, int32_t owner, const char* name)
 {
@@ -866,6 +996,7 @@ static DWORD WINAPI DdhDbThreadProc(LPVOID)
     for (;;)
     {
         Sleep(250);
+        if (InterlockedCompareExchange(&g_dbStop, 0, 0) != 0) break;
         __try { DdhDbFlushRing(); }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
         __try { DdhDbWriteEventUnits(); }
@@ -880,5 +1011,77 @@ static void DdhDbStart(void)
 {
     if (!DdhDbEnabled()) return;
     if (InterlockedCompareExchange(&g_dbThreadStarted, 1, 0) != 0) return;
-    CreateThread(NULL, 0, DdhDbThreadProc, NULL, 0, NULL);
+    InterlockedExchange(&g_dbStop, 0);
+    g_dbThread = CreateThread(NULL, 0, DdhDbThreadProc, NULL, 0, NULL);
+    if (!g_dbThread)
+        InterlockedExchange(&g_dbThreadStarted, 0);
+}
+
+/* 热替换交接 / DLL 卸载时调用：停线程 -> 冲掉剩余事件 -> 关库。
+   可重复调用；关闭后 g_db 为空，后续 DdhDbFlushRing 不会写入。 */
+static void DdhDbStop(void)
+{
+    if (InterlockedCompareExchange(&g_dbThreadStarted, 0, 0) != 0)
+    {
+        InterlockedExchange(&g_dbStop, 1);
+        if (g_dbThread)
+        {
+            WaitForSingleObject(g_dbThread, 3000);
+            CloseHandle(g_dbThread);
+            g_dbThread = NULL;
+        }
+        InterlockedExchange(&g_dbThreadStarted, 0);
+    }
+    if (g_db)
+    {
+        __try { DdhDbFlushRing(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+    }
+    if (g_dbSettleStmt) { g_sqlFinalize(g_dbSettleStmt); g_dbSettleStmt = NULL; }
+    if (g_dbUnitStmt)   { g_sqlFinalize(g_dbUnitStmt);   g_dbUnitStmt = NULL; }
+    if (g_dbSessionStmt){ g_sqlFinalize(g_dbSessionStmt);g_dbSessionStmt = NULL; }
+    if (g_dbStmt)       { g_sqlFinalize(g_dbStmt);       g_dbStmt = NULL; }
+    if (g_db)
+    {
+        __try { g_sqlExec(g_db, "PRAGMA wal_checkpoint(TRUNCATE);", NULL, NULL, NULL); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        g_sqlClose(g_db);
+        g_db = NULL;
+    }
+    g_dbReady = 0;
+}
+
+/* 热替换：新实例打开库后，把事件序号接到同一会话已有的最大 seq 之后，
+   避免 INSERT OR REPLACE 用新序号覆盖旧实例已经写入的事件。 */
+static void DdhDbSeedSequence(void)
+{
+    uint32_t base = 0;
+    if (g_db)
+    {
+        DdhDbSessionKey session = DdhDbCurrentSession();
+        sqlite3_stmt* st = NULL;
+        if (g_sqlPrepare(g_db, "SELECT COALESCE(MAX(seq),0) FROM game_events WHERE session_id=?1;",
+                         -1, &st, NULL) == DDH_SQLITE_OK && st)
+        {
+            g_sqlBindText(st, 1, session.id, -1, DDH_SQLITE_TRANSIENT);
+            if (g_sqlStep(st) == DDH_SQLITE_ROW)
+            {
+                const int v = g_sqlColumnInt(st, 0);
+                if (v > 0) base = (uint32_t)v;
+            }
+            g_sqlFinalize(st);
+        }
+    }
+    if (g_shm)
+    {
+        if (base == 0 && !g_db)
+        {
+            /* 库不可用时也必须躲开已有事件：用毫秒级起点，远大于一局事件数。 */
+            base = GetTickCount();
+            if (base < 1000u) base = 1000u;
+        }
+        InterlockedExchange((volatile LONG*)&g_shm->hdr.count, (LONG)base);
+        g_dbRingSeq = base;
+    }
+    LogLine("SQLite：事件序号接续到 %lu（同会话已有事件不覆盖）", (unsigned long)base);
 }

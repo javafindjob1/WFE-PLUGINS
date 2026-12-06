@@ -1,4 +1,4 @@
-export interface SettlementRow {
+﻿export interface SettlementRow {
   pid: number
   seq: number
   wallMs: number
@@ -158,6 +158,22 @@ export type AppLanguage = 'EN' | 'RU' | 'SE' | 'DE' | 'VN' | 'CN' | 'KR' | 'ES' 
 export type AppSkin = 'ember' | 'frost' | 'crimson' | 'jade'
 
 export interface AppSettings {
+  debugLog: boolean
+  intervalMs: number
+  autoAttach: boolean
+  forceVersion: string
+  readPluginLog: boolean
+  pluginLogPath: string
+  ignoreUnitNames: string
+  allySlots: string
+  modelEnabled: boolean
+  modelSelftest: boolean
+  modelPanelTest: boolean
+  mapScan: boolean
+  hookModel: boolean
+  engineProbe: boolean
+  modelCam: string
+  modelGlowSlot: number
   showInGameDeathSummary: boolean
   language: AppLanguage
   skin: AppSkin
@@ -210,4 +226,9 @@ export interface EventUnitFilter {
   typeCode: string
   illusion: boolean
   label: string
+}
+
+export interface LogLine {
+  ts: number
+  msg: string
 }

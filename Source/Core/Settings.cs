@@ -1,3 +1,4 @@
+﻿using System.Linq;
 using System.Globalization;
 using System.Text;
 
@@ -247,6 +248,140 @@ public sealed class Settings
         }
     }
 
+    // ===== 阵亡总结模型帧（与 ddh 原生模块共用 app_settings） =====
+    public const string ModelCamKey = "model_cam";
+    public const string ModelApiModeKey = "model_api_mode";
+    public const string ModelApiA3Key = "model_api_a3";
+    public const string ModelApiA4Key = "model_api_a4";
+    public const string ModelTexIndexKey = "model_tex_index";
+    public const string ModelGlowSlotKey = "model_glow_slot";
+    public const string DebugLogKey = "debug_log";
+
+
+    /* 不再内置相机数值：空串表示“不覆盖”，由 ddh 用模型自带相机（model_cam_auto=1）。 */
+    public const string DefaultModelCam = "";
+
+    public static string LoadAppSettingText(string key, string fallback)
+    {
+        try
+        {
+            string path = DdhEventDb.FixedPath;
+            if (!File.Exists(path) || !Sqlite.Available) return fallback;
+            using SqliteConnection? conn = SqliteConnection.Open(path, out _);
+            if (conn == null) return fallback;
+            string value = fallback;
+            conn.Query("SELECT value FROM app_settings WHERE key=?1;",
+                new object[] { key },
+                row => value = row.GetString(0),
+                out _);
+            return string.IsNullOrWhiteSpace(value) ? fallback : value;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取 app_settings 失败：" + ex.Message);
+            return fallback;
+        }
+    }
+
+    public static int LoadAppSettingInt(string key, int fallback)
+    {
+        string text = LoadAppSettingText(key, fallback.ToString(CultureInfo.InvariantCulture));
+        return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : fallback;
+    }
+
+    /// <summary>写单个 app_settings 键（配置统一存 SQLite）。</summary>
+    public static void SaveAppSetting(string key, string value)
+    {
+        try
+        {
+            string path = DdhEventDb.FixedPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using SqliteConnection? conn = SqliteConnection.Open(path, out string openError)
+                ?? throw new InvalidOperationException(openError);
+            if (!conn.Exec(SettingsTableSql, out string schemaError))
+                throw new InvalidOperationException(schemaError);
+            if (!conn.Execute(
+                    "INSERT INTO app_settings(key,value) VALUES(?1,?2) " +
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                    new object[] { key, value },
+                    out string err))
+                throw new InvalidOperationException(err);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("写配置失败：" + key + " " + ex.Message);
+        }
+    }
+
+    /// <summary>保存高级/调试配置（全部写 app_settings）。</summary>
+    public static void SaveAdvancedSettings(
+        int intervalMs, bool autoAttach, string forceVersion, bool readPluginLog, string pluginLogPath,
+        string ignoreUnitNames, string allySlots, bool debugLog, bool modelEnabled, bool modelSelftest,
+        bool panelTest, bool mapScan, bool hookModel, bool engineProbe)
+    {
+        SaveAppSetting("interval_ms", Math.Clamp(intervalMs, 10, 5000).ToString(CultureInfo.InvariantCulture));
+        SaveAppSetting("auto_attach", autoAttach ? "1" : "0");
+        SaveAppSetting("force_version", forceVersion ?? "");
+        SaveAppSetting("read_plugin_log", readPluginLog ? "1" : "0");
+        SaveAppSetting("plugin_log_path", pluginLogPath ?? "");
+        SaveAppSetting("ignore_unit_names", ignoreUnitNames ?? "");
+        SaveAppSetting("ally_slots", allySlots ?? "");
+        SaveAppSetting(DebugLogKey, debugLog ? "1" : "0");
+        SaveAppSetting("model_enabled", modelEnabled ? "1" : "0");
+        SaveAppSetting("model_selftest", modelSelftest ? "1" : "0");
+        SaveAppSetting("model2_panel_test", panelTest ? "1" : "0");
+        SaveAppSetting("map_scan", mapScan ? "1" : "0");
+        SaveAppSetting("hook_model", hookModel ? "1" : "0");
+        SaveAppSetting("engine_probe", engineProbe ? "1" : "0");
+    }
+
+
+    /// <summary>保存模型帧调试项（相机一行 7 个数 + 接口/材质/光晕槽位）。</summary>
+    /// <summary>保存模型帧配置：相机串 + 光晕槽。</summary>
+    public static void SaveModelSettings(string cam, int glowSlot)
+    {
+        string path = DdhEventDb.FixedPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using SqliteConnection? conn = SqliteConnection.Open(path, out string openError)
+            ?? throw new InvalidOperationException(openError);
+        if (!conn.Exec(SettingsTableSql, out string schemaError))
+            throw new InvalidOperationException(schemaError);
+        if (!conn.Begin(out string beginError))
+            throw new InvalidOperationException(beginError);
+        try
+        {
+            void Put(string key, string value)
+            {
+                if (!conn.Execute(
+                        "INSERT INTO app_settings(key,value) VALUES(?1,?2) " +
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                        new object[] { key, value },
+                        out string err))
+                    throw new InvalidOperationException(err);
+            }
+            Put(ModelCamKey, NormalizeModelCam(cam));
+            Put(ModelGlowSlotKey, (glowSlot is >= -1 and < 24 ? glowSlot : -1).ToString(CultureInfo.InvariantCulture));
+            if (!conn.Commit(out string commitError))
+                throw new InvalidOperationException(commitError);
+        }
+        catch
+        {
+            conn.Rollback();
+            throw;
+        }
+    }
+
+    /// <summary>校验相机串：必须是 7 个能解析的数，否则回落默认值。</summary>
+    public static string NormalizeModelCam(string? cam)
+    {
+        var parts = (cam ?? "").Split(new[] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return DefaultModelCam;        /* 留空 = 用默认相机 */
+        if (parts.Length == 7 && parts.All(p => double.TryParse(p, NumberStyles.Float, CultureInfo.InvariantCulture, out _)))
+            return string.Join(" ", parts);
+        return DefaultModelCam;                               /* 非法输入按默认处理 */
+    }
+
+
     public static void SaveShowInGameDeathSummary(bool enabled)
     {
         SaveUiSettings(enabled, LoadUiLanguage(), LoadUiSkin());
@@ -336,39 +471,33 @@ public sealed class Settings
             if (envIgnoreNames != null) s.IgnoreUnitNames = envIgnoreNames;
         }
         catch (Exception ex) { Log.Warn("读设置失败：" + ex.Message); }
+            // SQLite 优先：ini 只作为迁移来源，读到的值再被 app_settings 覆盖。
+            s.IntervalMs = Math.Clamp(LoadAppSettingInt("interval_ms", s.IntervalMs), 10, 5000);
+            s.AutoAttach = LoadAppSettingInt("auto_attach", s.AutoAttach ? 1 : 0) != 0;
+            s.LastProcessName = LoadAppSettingText("last_process_name", s.LastProcessName);
+            s.ForceVersion = LoadAppSettingText("force_version", s.ForceVersion);
+            s.ReadPluginLog = LoadAppSettingInt("read_plugin_log", s.ReadPluginLog ? 1 : 0) != 0;
+            s.PluginLogPath = LoadAppSettingText("plugin_log_path", s.PluginLogPath);
+            s.AttackTypeLabels = LoadAppSettingText("atype_labels", s.AttackTypeLabels);
+            s.DamageTypeLabels = LoadAppSettingText("dtype_labels", s.DamageTypeLabels);
+            s.IgnoreUnitNames = LoadAppSettingText("ignore_unit_names", s.IgnoreUnitNames);
+            s.AllySlots = LoadAppSettingText("ally_slots", s.AllySlots);
         return s;
     }
 
     public void Save(string? path = null)
     {
-        try
-        {
-            path ??= DefaultPath;
-            var sb = new StringBuilder();
-            sb.AppendLine("; 魔兽死亡结算 War3DeathSettlement 设置（改完保存即可，下次启动生效）");
-            sb.AppendLine("; interval_ms   : 轮询间隔毫秒（10~5000）");
-            sb.AppendLine("; auto_attach   : 1 = 启动后自动找游戏");
-            sb.AppendLine("; last_process_name : 上次连接的进程名（自动连接会一并尝试它）");
-            sb.AppendLine("; force_version : 非空则强制用这个版本的地址表，例如 1.27.0.52240");
-            sb.AppendLine("; read_plugin_log : 1 = 读游戏内插件日志，把“伤害来源/攻击类型”补进结算（插件在跑才有）");
-            sb.AppendLine("; plugin_log_path : 插件日志路径");
-            sb.AppendLine();
-            sb.AppendLine($"interval_ms={IntervalMs}");
-            sb.AppendLine($"auto_attach={(AutoAttach ? 1 : 0)}");
-            sb.AppendLine($"last_process_name={LastProcessName}");
-            sb.AppendLine($"force_version={ForceVersion}");
-            sb.AppendLine($"read_plugin_log={(ReadPluginLog ? 1 : 0)}");
-            sb.AppendLine($"plugin_log_path={PluginLogPath}");
-        sb.AppendLine($"atype_labels={AttackTypeLabels}");
-        sb.AppendLine($"dtype_labels={DamageTypeLabels}");
-        sb.AppendLine("; ignore_unit_names : 手动按名字忽略单位（可选，默认空）；名字包含任一关键字就不进死亡结算；逗号/分号分隔。马甲单位由 Aloc 技能自动判定，不靠这里（环境变量 DSS_IGNORE_UNIT_NAMES 可覆盖）");
-        sb.AppendLine($"ignore_unit_names={IgnoreUnitNames}");
-        sb.AppendLine("; ally_slots : 盟友玩家号（0 基，逗号分隔，例如 1,2）。战场单位按 盟友→敌人→名称 排序；本地玩家自己的单位恒为盟友。中立玩家(12~15)不显示");
-        sb.AppendLine($"ally_slots={AllySlots}");
-        sb.AppendLine();
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
-        }
-        catch (Exception ex) { Log.Warn("写设置失败：" + ex.Message); }
+        // 配置统一写 SQLite（app_settings）；ini 不再回写，仅保留旧文件用于迁移。
+        SaveAppSetting("interval_ms", Math.Clamp(IntervalMs, 10, 5000).ToString(CultureInfo.InvariantCulture));
+        SaveAppSetting("auto_attach", AutoAttach ? "1" : "0");
+        SaveAppSetting("last_process_name", LastProcessName ?? "");
+        SaveAppSetting("force_version", ForceVersion ?? "");
+        SaveAppSetting("read_plugin_log", ReadPluginLog ? "1" : "0");
+        SaveAppSetting("plugin_log_path", PluginLogPath ?? "");
+        SaveAppSetting("atype_labels", AttackTypeLabels ?? "");
+        SaveAppSetting("dtype_labels", DamageTypeLabels ?? "");
+        SaveAppSetting("ignore_unit_names", IgnoreUnitNames ?? "");
+        SaveAppSetting("ally_slots", AllySlots ?? "");
     }
 
 #if !DESKTOP_READONLY

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import DeathPanel from './components/DeathPanel.vue'
 import EventsPanel from './components/EventsPanel.vue'
@@ -47,6 +47,9 @@ const {
   settingsSaving,
   settingsSaved,
   settingsError,
+  logs,
+  logsLoading,
+  requestLogs,
   requestSettings,
   saveSettings,
 } = useSnapshot()
@@ -59,6 +62,22 @@ const settingsOpen = ref(false)
 const settingsDraftShowInGameDeathSummary = ref(true)
 const settingsDraftLanguage = ref<AppLanguage>('CN')
 const settingsDraftSkin = ref<AppSkin>('ember')
+const settingsDraftDebugLog = ref(false)
+const settingsDraftIntervalMs = ref(50)
+const settingsDraftAutoAttach = ref(true)
+const settingsDraftForceVersion = ref('')
+const settingsDraftReadPluginLog = ref(true)
+const settingsDraftPluginLogPath = ref('')
+const settingsDraftIgnoreUnitNames = ref('')
+const settingsDraftAllySlots = ref('')
+const settingsDraftModelEnabled = ref(true)
+const settingsDraftModelSelftest = ref(false)
+const settingsDraftModelPanelTest = ref(false)
+const settingsDraftMapScan = ref(false)
+const settingsDraftHookModel = ref(false)
+const settingsDraftEngineProbe = ref(false)
+const settingsDraftModelCam = ref('')
+const settingsDraftModelGlowSlot = ref(-1)
 
 const desktop = computed(() => snapshot.value.desktop)
 const statusText = computed(() =>
@@ -73,6 +92,22 @@ watch(settings, value => {
   settingsDraftShowInGameDeathSummary.value = value.showInGameDeathSummary
   settingsDraftLanguage.value = value.language
   settingsDraftSkin.value = value.skin
+  settingsDraftDebugLog.value = value.debugLog ?? false
+  settingsDraftIntervalMs.value = value.intervalMs ?? 50
+  settingsDraftAutoAttach.value = value.autoAttach ?? true
+  settingsDraftForceVersion.value = value.forceVersion ?? ''
+  settingsDraftReadPluginLog.value = value.readPluginLog ?? true
+  settingsDraftPluginLogPath.value = value.pluginLogPath ?? ''
+  settingsDraftIgnoreUnitNames.value = value.ignoreUnitNames ?? ''
+  settingsDraftAllySlots.value = value.allySlots ?? ''
+  settingsDraftModelEnabled.value = value.modelEnabled ?? true
+  settingsDraftModelSelftest.value = value.modelSelftest ?? false
+  settingsDraftModelPanelTest.value = value.modelPanelTest ?? false
+  settingsDraftMapScan.value = value.mapScan ?? false
+  settingsDraftHookModel.value = value.hookModel ?? false
+  settingsDraftEngineProbe.value = value.engineProbe ?? false
+  settingsDraftModelCam.value = value.modelCam ?? settingsDraftModelCam.value
+  settingsDraftModelGlowSlot.value = value.modelGlowSlot ?? -1
   setLanguage(value.language)
   setSkin(value.skin)
 })
@@ -93,6 +128,22 @@ function openSettings() {
   settingsDraftShowInGameDeathSummary.value = settings.value?.showInGameDeathSummary ?? true
   settingsDraftLanguage.value = settings.value?.language ?? currentLanguage.value
   settingsDraftSkin.value = settings.value?.skin ?? 'ember'
+  settingsDraftDebugLog.value = settings.value?.debugLog ?? false
+  settingsDraftIntervalMs.value = settings.value?.intervalMs ?? 50
+  settingsDraftAutoAttach.value = settings.value?.autoAttach ?? true
+  settingsDraftForceVersion.value = settings.value?.forceVersion ?? ''
+  settingsDraftReadPluginLog.value = settings.value?.readPluginLog ?? true
+  settingsDraftPluginLogPath.value = settings.value?.pluginLogPath ?? ''
+  settingsDraftIgnoreUnitNames.value = settings.value?.ignoreUnitNames ?? ''
+  settingsDraftAllySlots.value = settings.value?.allySlots ?? ''
+  settingsDraftModelEnabled.value = settings.value?.modelEnabled ?? true
+  settingsDraftModelSelftest.value = settings.value?.modelSelftest ?? false
+  settingsDraftModelPanelTest.value = settings.value?.modelPanelTest ?? false
+  settingsDraftMapScan.value = settings.value?.mapScan ?? false
+  settingsDraftHookModel.value = settings.value?.hookModel ?? false
+  settingsDraftEngineProbe.value = settings.value?.engineProbe ?? false
+  settingsDraftModelCam.value = settings.value?.modelCam ?? settingsDraftModelCam.value
+  settingsDraftModelGlowSlot.value = settings.value?.modelGlowSlot ?? -1
   requestSettings()
 }
 
@@ -105,6 +156,24 @@ function applySettings() {
     settingsDraftShowInGameDeathSummary.value,
     settingsDraftLanguage.value,
     settingsDraftSkin.value,
+    {
+      debugLog: settingsDraftDebugLog.value,
+      intervalMs: settingsDraftIntervalMs.value,
+      autoAttach: settingsDraftAutoAttach.value,
+      forceVersion: settingsDraftForceVersion.value,
+      readPluginLog: settingsDraftReadPluginLog.value,
+      pluginLogPath: settingsDraftPluginLogPath.value,
+      ignoreUnitNames: settingsDraftIgnoreUnitNames.value,
+      allySlots: settingsDraftAllySlots.value,
+      modelEnabled: settingsDraftModelEnabled.value,
+      modelSelftest: settingsDraftModelSelftest.value,
+      modelPanelTest: settingsDraftModelPanelTest.value,
+      mapScan: settingsDraftMapScan.value,
+      hookModel: settingsDraftHookModel.value,
+      engineProbe: settingsDraftEngineProbe.value,
+      modelCam: settingsDraftModelCam.value,
+      modelGlowSlot: settingsDraftModelGlowSlot.value,
+    },
   )
 }
 
@@ -412,6 +481,98 @@ function loadSettlementPage(request: {
           />
           <span class="settings-switch" aria-hidden="true"><i /></span>
         </label>
+
+
+        <label class="settings-toggle-row">
+          <span class="settings-copy">
+            <strong>调试日志</strong>
+            <small>开启后写 %TEMP%\war3ddh-debug.log（配置键 debug_log）。</small>
+          </span>
+          <input type="checkbox" v-model="settingsDraftDebugLog" :disabled="settingsLoading || settingsSaving" />
+          <span class="settings-switch" aria-hidden="true"><i /></span>
+        </label>
+
+        <div class="settings-model">
+          <strong>连接与轮询</strong>
+          <label class="settings-field">
+            <span>轮询间隔（毫秒，10~5000）</span>
+            <input v-model.number="settingsDraftIntervalMs" type="number" min="10" max="5000" />
+          </label>
+          <label class="settings-field">
+            <span>强制版本号（留空自动识别，例如 1.27.0.52240）</span>
+            <input v-model="settingsDraftForceVersion" type="text" spellcheck="false" />
+          </label>
+          <label class="settings-field">
+            <span>插件日志路径（伤害来源补充）</span>
+            <input v-model="settingsDraftPluginLogPath" type="text" spellcheck="false" />
+          </label>
+          <label class="settings-field">
+            <span>忽略单位关键字（逗号分隔，留空不忽略）</span>
+            <input v-model="settingsDraftIgnoreUnitNames" type="text" spellcheck="false" />
+          </label>
+          <label class="settings-field">
+            <span>盟友玩家号（0 基，逗号分隔，例如 1,2）</span>
+            <input v-model="settingsDraftAllySlots" type="text" spellcheck="false" />
+          </label>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>启动自动连接</strong><small>auto_attach</small></span>
+            <input type="checkbox" v-model="settingsDraftAutoAttach" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>读插件日志</strong><small>read_plugin_log</small></span>
+            <input type="checkbox" v-model="settingsDraftReadPluginLog" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+        </div>
+
+        <div class="settings-model">
+          <strong>阵亡总结 3D 模型</strong>
+          <small>相机留空则用模型自带相机，读不到时用默认值；改完按两下 ~ 生效。</small>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>启用 3D 模型</strong><small>model_enabled</small></span>
+            <input type="checkbox" v-model="settingsDraftModelEnabled" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+          <label class="settings-field">
+            <span>相机（7 个数：srcx srcy srcz tgtx tgty tgtz size）</span>
+            <input v-model="settingsDraftModelCam" type="text" spellcheck="false" placeholder="留空 = 模型自带相机" />
+          </label>
+          <label class="settings-field">
+            <span>光晕槽（-1 跟随玩家，0..23；保留项）</span>
+            <input v-model.number="settingsDraftModelGlowSlot" type="number" min="-1" max="23" />
+          </label>
+        </div>
+
+        <div class="settings-model">
+          <strong>调试开关</strong>
+          <small>全部存 app_settings，改完按两下 ~ 或重启游戏生效。</small>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>模型自检</strong><small>model_selftest</small></span>
+            <input type="checkbox" v-model="settingsDraftModelSelftest" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>模型面板自检</strong><small>model2_panel_test</small></span>
+            <input type="checkbox" v-model="settingsDraftModelPanelTest" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>地图扫描</strong><small>map_scan</small></span>
+            <input type="checkbox" v-model="settingsDraftMapScan" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>模型钩子调试</strong><small>hook_model</small></span>
+            <input type="checkbox" v-model="settingsDraftHookModel" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+          <label class="settings-toggle-row">
+            <span class="settings-copy"><strong>引擎伤害探针</strong><small>engine_probe</small></span>
+            <input type="checkbox" v-model="settingsDraftEngineProbe" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
+          </label>
+        </div>
 
         <p v-if="settingsLoading" class="settings-feedback">{{ t('settings.loading') }}</p>
         <p v-if="settingsError" class="settings-feedback error">{{ settingsError }}</p>

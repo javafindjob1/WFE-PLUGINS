@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Reflection;
 using DdhWebHost;
 using War3DeathSettlement.Core;
@@ -31,6 +31,59 @@ internal sealed class DesktopRuntime : IDisposable
     public bool ShowInGameDeathSummary => _showInGameDeathSummary;
     public string UiLanguage => _uiLanguage;
     public string UiSkin => _uiSkin;
+
+    // ---- 阵亡总结模型帧（与 ddh 原生模块共用 app_settings） ----
+    private int _debugLog = Settings.LoadAppSettingInt(Settings.DebugLogKey, 0);
+    private string _modelCam = Settings.LoadAppSettingText(Settings.ModelCamKey, "");
+    private int _modelGlowSlot = Settings.LoadAppSettingInt(Settings.ModelGlowSlotKey, -1);
+
+    public bool DebugLog => _debugLog != 0;
+    public int IntervalMs => _settings.IntervalMs;
+    public string ForceVersion => _settings.ForceVersion;
+    public bool ReadPluginLog => _settings.ReadPluginLog;
+    public string PluginLogPath => _settings.PluginLogPath;
+    public string IgnoreUnitNames => _settings.IgnoreUnitNames;
+    public string AllySlots => _settings.AllySlots;
+
+    private static bool FlagOf(string key, int fallback) => Settings.LoadAppSettingInt(key, fallback) != 0;
+    public bool ModelEnabled => FlagOf("model_enabled", 1);
+    public bool ModelSelftest => FlagOf("model_selftest", 0);
+    public bool ModelPanelTest => FlagOf("model2_panel_test", 0);
+    public bool MapScan => FlagOf("map_scan", 0);
+    public bool HookModel => FlagOf("hook_model", 0);
+    public bool EngineProbe => FlagOf("engine_probe", 0);
+    public string ModelCam => _modelCam;
+    public int ModelGlowSlot => _modelGlowSlot;
+
+    public void SaveAdvancedSettings(
+        int intervalMs, bool autoAttach, string forceVersion, bool readPluginLog, string pluginLogPath,
+        string ignoreUnitNames, string allySlots, bool debugLog, bool modelEnabled, bool modelSelftest,
+        bool panelTest, bool mapScan, bool hookModel, bool engineProbe)
+    {
+        Settings.SaveAdvancedSettings(intervalMs, autoAttach, forceVersion, readPluginLog, pluginLogPath,
+            ignoreUnitNames, allySlots, debugLog, modelEnabled, modelSelftest, panelTest, mapScan, hookModel, engineProbe);
+        _settings.IntervalMs = Math.Clamp(intervalMs, 10, 5000);
+        _settings.AutoAttach = autoAttach;
+        _settings.ForceVersion = forceVersion ?? "";
+        _settings.ReadPluginLog = readPluginLog;
+        _settings.PluginLogPath = pluginLogPath ?? "";
+        _settings.IgnoreUnitNames = ignoreUnitNames ?? "";
+        _settings.AllySlots = allySlots ?? "";
+        _debugLog = debugLog ? 1 : 0;
+    }
+
+    public void SaveDebugLog(bool on)
+    {
+        Settings.SaveAppSetting(Settings.DebugLogKey, on ? "1" : "0");
+        _debugLog = on ? 1 : 0;
+    }
+
+    public void SaveModelSettings(string cam, int glowSlot)
+    {
+        Settings.SaveModelSettings(cam, glowSlot);
+        _modelCam = Settings.NormalizeModelCam(cam);
+        _modelGlowSlot = glowSlot is >= -1 and < 24 ? glowSlot : -1;
+    }
 
     public void SaveUiSettings(bool showInGameDeathSummary, string language, string skin)
     {
