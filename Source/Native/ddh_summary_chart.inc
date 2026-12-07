@@ -147,13 +147,13 @@ static int DdhModelCfgInt(const char* key, int def)
 
 
 
-/* 是否让引擎用模型自带相机（跳过我们设置的相机/位置/尺寸）。 */
+/* 是否按已加载模型对象内存里的相机取景（默认开启，不读物理文件）。 */
 static int DdhModel2ReadCamAuto(void)
 {
     static DWORD last = 0;
     static int v = 0;
     const DWORD now = GetTickCount();
-    if (last == 0 || now - last > 1000) { last = now; v = DdhModelCfgInt("model_cam_auto", 0); }
+    if (last == 0 || now - last > 1000) { last = now; v = DdhModelCfgInt("model_cam_auto", 1); }
     return v ? 1 : 0;
 }
 static int DdhModel2ReadGlowSlot(void)
@@ -425,6 +425,7 @@ static void DdhModel2LogState(const char* tag, int frame)
     LogLine("Summary3D[%s]: frame=0x%X vt=0x%X expect=0x%X model140=0x%X obj260=0x%X",
             tag, frame, vt, base ? (base + 0x19D308u) : 0u, model, obj260);
 }
+
 static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float h)
 {
     if (!DdhModel2Active() || !killerCode) { DdhModel2Hide(); return 0; }
@@ -654,7 +655,8 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         }
         if (DdhModel2ReadCamAuto())
         {
-            const int gotCam = (g_ddhModel2ModelPath[0] && DdhReadModelCamera(g_ddhModel2ModelPath));
+            const int gotCam = (g_ddhModel2ModelPath[0] &&
+                                DdhReadModelCameraFromMemory(ctrl, g_ddhModel2ModelPath));
             {
                 static int camLogged = 0;
                 if (InterlockedIncrement((volatile LONG*)&camLogged) <= 10)
@@ -750,13 +752,23 @@ static void DdhM2PanelVariant(const char* tag, const char* name, const char* mod
     if (!panel) return;
 
     DWORD e = 0;
-    __try { ((void (__cdecl*)(int, int, int, int, float, float))(uintptr_t)g_ddhNatDzSetPoint)(panel, 0, ui, 0, 0.0f, 0.0f); }
+    const float zero = 0.0f;
+    const float size = 0.28f;
+    __try
+    {
+        ((void (__cdecl*)(int, int, int, int, const float*, const float*))
+         (uintptr_t)g_ddhNatDzSetPoint)(panel, 0, ui, 0, &zero, &zero);
+    }
     __except (EXCEPTION_EXECUTE_HANDLER) { e = GetExceptionCode(); }
     LogLine("M2TEST[%s]: setPoint exc=%08X", tag, (unsigned)e);
     if (e) return;
 
     e = 0;
-    __try { ((void (__cdecl*)(int, float, float))(uintptr_t)g_ddhNatDzSetSize)(panel, 0.28f, 0.28f); }
+    __try
+    {
+        ((void (__cdecl*)(int, const float*, const float*))(uintptr_t)g_ddhNatDzSetSize)
+            (panel, &size, &size);
+    }
     __except (EXCEPTION_EXECUTE_HANDLER) { e = GetExceptionCode(); }
     LogLine("M2TEST[%s]: setSize exc=%08X", tag, (unsigned)e);
     if (e) return;
@@ -770,11 +782,13 @@ static void DdhM2PanelVariant(const char* tag, const char* name, const char* mod
         if (e) return;
     }
 
+    int modelCtrl = 0;
     if (g_ddhNatDzAddModel)
     {
         int h = 0;
         __try { h = ((int (__cdecl*)(int))(uintptr_t)g_ddhNatDzAddModel)(panel); }
         __except (EXCEPTION_EXECUTE_HANDLER) { h = -1; e = GetExceptionCode(); }
+        if (h > 0x10000) modelCtrl = h;
         LogLine("M2TEST[%s]: addModel=%d exc=%08X", tag, h, (unsigned)e);
         if (h == -1) return;
     }
@@ -789,7 +803,7 @@ static void DdhM2PanelVariant(const char* tag, const char* name, const char* mod
         __try
         {
             const uint32_t sModel = DdhMakeJassString(model);
-            ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)g_ddhNatDzSetModel2)(panel, sModel, 0);
+            ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)g_ddhNatDzSetModel2)(modelCtrl ? modelCtrl : panel, sModel, 0);
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { e = GetExceptionCode(); }
         LogLine("M2TEST[%s]: setModel2 exc=%08X model=%s", tag, (unsigned)e, model);
@@ -806,7 +820,7 @@ static void DdhM2PanelVariant(const char* tag, const char* name, const char* mod
             {
                 const uint32_t sModel = DdhMakeJassString(model);
                 ((void (__cdecl*)(int, uint32_t, int, int))(uintptr_t)g_ddhNatDzSetModelOld)
-                    (panel, sModel, types[t], 0);
+                    (modelCtrl ? modelCtrl : panel, sModel, types[t], 0);
                 got = 1;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) { e = GetExceptionCode(); }
@@ -818,13 +832,13 @@ static void DdhM2PanelVariant(const char* tag, const char* name, const char* mod
     __try
     {
         if (g_ddhNatDzModelCamSrc)
-            ((void (__cdecl*)(int, float, float, float))(uintptr_t)g_ddhNatDzModelCamSrc)(panel, 220.0f, 0.0f, 120.0f);
+            ((void (__cdecl*)(int, float, float, float))(uintptr_t)g_ddhNatDzModelCamSrc)(modelCtrl ? modelCtrl : panel, 220.0f, 0.0f, 120.0f);
         if (g_ddhNatDzModelCamTgt)
-            ((void (__cdecl*)(int, float, float, float))(uintptr_t)g_ddhNatDzModelCamTgt)(panel, 0.0f, 0.0f, 60.0f);
+            ((void (__cdecl*)(int, float, float, float))(uintptr_t)g_ddhNatDzModelCamTgt)(modelCtrl ? modelCtrl : panel, 0.0f, 0.0f, 60.0f);
         if (g_ddhNatDzModelPos)
-            ((void (__cdecl*)(int, float, float, float))(uintptr_t)g_ddhNatDzModelPos)(panel, 0.0f, 0.0f, 0.0f);
+            ((void (__cdecl*)(int, float, float, float))(uintptr_t)g_ddhNatDzModelPos)(modelCtrl ? modelCtrl : panel, 0.0f, 0.0f, 0.0f);
         if (g_ddhNatDzModelSize)
-            ((void (__cdecl*)(int, float))(uintptr_t)g_ddhNatDzModelSize)(panel, 1.0f);
+            ((void (__cdecl*)(int, float))(uintptr_t)g_ddhNatDzModelSize)(modelCtrl ? modelCtrl : panel, 1.0f);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { e = GetExceptionCode(); }
     LogLine("M2TEST[%s]: camera exc=%08X", tag, (unsigned)e);

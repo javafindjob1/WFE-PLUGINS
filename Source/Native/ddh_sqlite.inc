@@ -372,7 +372,7 @@ static int DdhDbOpen(void)
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_tex_index','-1');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_glow_slot','-1');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_cam','52.78 0 85.04 0 0 90.87 1.0');"
-        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_cam_auto','0');"
+        "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_cam_auto','1');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('debug_log','0');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_enabled','1');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('model_selftest','0');"

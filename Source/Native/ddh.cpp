@@ -1806,162 +1806,26 @@ static void DdhUnitModelStore(uint32_t code, const char* path)
     strncpy_s(slot->modelPath, sizeof(slot->modelPath), path, _TRUNCATE);
 }
 
-/* 用 Storm 的文件接口判断模型是否存在于当前地图/游戏资源中。
-   hMpq=NULL 时查的是当前已挂载的档案（含正在运行的地图）。 */
-/* 从模型文件里读出内嵌相机（CAMS 块的第一台相机），失败返回 0。
-   相机数据布局：name[80] + pos(3f) + fov/far/near(3f) + target(3f)。 */
-/* ---- Storm 文件接口（两套导出名都要兼容）----
-   老版 Storm：SFileOpenFileEx / SFileGetFileSize / SFileReadFile / SFileCloseFile（扁平名）
-   新版 Storm：?FileExists@SFile@@SGHPBD@Z / ?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z
-              / ?Unload@SFile@@SGHPAX@Z（C++ 修饰名） */
-/* 这三个新版 Storm 导出是 C++ 静态成员函数，修饰名里的 SG 表示 __stdcall。
-   若按 __cdecl 调用，被调函数和调用方会各清一次栈，导致每次读模型后栈偏移
-   20 字节；历史 P183/相机读取异常和这里有关。 */
-typedef int  (__stdcall* pfn_sfile_exists)(const char*);
-typedef unsigned (__stdcall* pfn_sfile_loadfile)(const char*, void**, unsigned*, unsigned, void*);
-typedef int  (__stdcall* pfn_sfile_unload)(void*);
-
-static int  DdhStormResolve(void)
-{
-    static int state = -1;   /* -1 未解析，0 失败，1 新版，2 老版 */
-    if (state >= 0) return state;
-    HMODULE storm = GetModuleHandleA("Storm.dll");
-    if (!storm) storm = LoadLibraryA("Storm.dll");
-    if (!storm) { state = 0; return state; }
-
-    static pfn_sfile_loadfile pLoad = NULL;
-    static pfn_sfile_unload   pUnload = NULL;
-    static pfn_sfile_exists   pExists = NULL;
-    pLoad   = (pfn_sfile_loadfile)GetProcAddress(storm, "?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z");
-    pUnload = (pfn_sfile_unload)GetProcAddress(storm, "?Unload@SFile@@SGHPAX@Z");
-    pExists = (pfn_sfile_exists)GetProcAddress(storm, "?FileExists@SFile@@SGHPBD@Z");
-    if (pLoad && pExists) { state = 1; return state; }
-    state = (GetProcAddress(storm, "SFileOpenFileEx") != NULL) ? 2 : 0;
-    return state;
-}
-
-/* 释放 Storm 的缓冲区：必须用 SFile::Unload，不能用 free（分配器不同）。 */
-static void DdhStormFree(void* buf)
-{
-    if (!buf) return;
-    HMODULE storm = GetModuleHandleA("Storm.dll");
-    if (storm)
-    {
-        pfn_sfile_unload pUnload = (pfn_sfile_unload)GetProcAddress(storm, "?Unload@SFile@@SGHPAX@Z");
-        if (pUnload)
-        {
-            __try { pUnload(buf); }
-            __except (EXCEPTION_EXECUTE_HANDLER) { }
-            return;
-        }
-    }
-    /* 老版 Storm 的 SFileOpenFileEx 路径由我们自己 malloc，才走 free。 */
-}
-
-/* 读整个文件到内存。成功返回 1；释放用 DdhStormFree。 */
-static int DdhStormLoadFile(const char* path, unsigned char** out, unsigned* outSize)
-{
-    if (!path || !path[0] || !out || !outSize) return 0;
-    *out = NULL; *outSize = 0;
-    HMODULE storm = GetModuleHandleA("Storm.dll");
-    if (!storm) return 0;
-    pfn_sfile_loadfile pLoad = (pfn_sfile_loadfile)GetProcAddress(storm, "?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z");
-    if (!pLoad) return 0;
-    void* buf = NULL;
-    unsigned size = 0;
-    int ok = 0;
-    __try
-    {
-        const unsigned rc = pLoad(path, &buf, &size, 0, NULL);
-        static int logged = 0;
-        if (InterlockedIncrement((volatile LONG*)&logged) <= 6)
-            LogLine("ModelCam[loadfile]: path=%s rc=%u buf=0x%X size=%u", path, rc, (unsigned)(uintptr_t)buf, size);
-        if (buf && size > 64) { *out = (unsigned char*)buf; *outSize = size; ok = 1; }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
-    return ok;
-}
-
-static int DdhModelFileExists(const char* name)
-{
-    if (!name || !name[0]) return 0;
-    HMODULE storm = GetModuleHandleA("Storm.dll");
-    if (!storm) storm = LoadLibraryA("Storm.dll");
-    if (!storm) return 0;
-    __try
-    {
-        pfn_sfile_exists pExists = (pfn_sfile_exists)GetProcAddress(storm, "?FileExists@SFile@@SGHPBD@Z");
-        if (pExists) return pExists(name) ? 1 : 0;
-        int (__stdcall* pOld)(void*, const char*, unsigned, void**) =
-            (int (__stdcall*)(void*, const char*, unsigned, void**))GetProcAddress(storm, "SFileOpenFileEx");
-        int (__stdcall* pClose)(void*) = (int (__stdcall*)(void*))GetProcAddress(storm, "SFileCloseFile");
-        if (pOld && pClose)
-        {
-            void* h = NULL;
-            if (pOld(NULL, name, 0, &h) && h) { pClose(h); return 1; }
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) { }
-    return 0;
-}
-
-/* 从模型文件里读出内嵌相机（CAMS 块的第一台相机），失败返回 0。 */
-/* 从模型文件里读出内嵌相机（CAMS 块的第一台相机），失败返回 0。
-   布局：count(4) + name[80] + pos(3f) + fov/far/near(3f) + target(3f)，共 120 字节。
-   结果按模型路径缓存，避免每次重建都读盘造成卡顿。 */
 /* 模型相机读取：结果写进全局结构体，不用 out 指针（该环境下 out 浮点数组出现过写丢）。 */
 static float g_ddhModelCamSrc[3] = { 0, 0, 0 };
 static float g_ddhModelCamTgt[3] = { 0, 0, 0 };
-static int   g_ddhModelCamOk = 0;
 
-/* 相机缓存：正/负都缓存，同一路径只读一次文件。
-   复活后地图档案会重挂载，再调 Storm 会崩，所以必须“读过就不再读”。 */
+/* 相机缓存：正/负都缓存，同一路径只读一次模型对象。
+   模型对象在复活/换图后可能重建，缓存按模型路径复用；失败时回退 model_cam。 */
 #define DDH_CAM_CACHE_MAX 24
 static struct { char path[160]; int ok; float src[3]; float tgt[3]; } g_ddhCamCache[DDH_CAM_CACHE_MAX];
 static int g_ddhCamCacheCount = 0;
-static volatile LONG g_ddhStormReadCount = 0;
-
-/* 相机名字是否“像相机”：前若干字节是可打印 ASCII，且非空。 */
-static int DdhCamNameLooksValid(const unsigned char* p)
-{
-    if (!p) return 0;
-    int printable = 0;
-    for (int i = 0; i < 16; ++i)
-    {
-        const unsigned char ch = p[i];
-        if (ch == 0) break;
-        if (ch < 0x20 || ch > 0x7E) return 0;
-        ++printable;
-    }
-    return printable >= 3;   /* 至少 3 个可打印字符，例：Camera01 */
-}
+static volatile LONG g_ddhModelCamMemLogged = 0;
 
 static int DdhCamFinite(float v)
 {
     return (v == v) && v < 1.0e9f && v > -1.0e9f;   /* NaN 或离谱值直接判非法 */
 }
 
-/* 按指定对齐读一台相机；成功返回 1。 */
-static int DdhCamTryParse(const unsigned char* buf, unsigned got, unsigned start, unsigned nameOffset,
-                          float* src, float* tgt)
-{
-    const unsigned nameAt = start + nameOffset;
-    if (nameAt + 80 + 36 > got) return 0;
-    if (!DdhCamNameLooksValid(buf + nameAt)) return 0;
-    const float* f = (const float*)(buf + nameAt + 80);
-    const float sx = f[0], sy = f[1], sz = f[2];
-    const float tx = f[6], ty = f[7], tz = f[8];
-    if (!DdhCamFinite(sx) || !DdhCamFinite(sy) || !DdhCamFinite(sz) ||
-        !DdhCamFinite(tx) || !DdhCamFinite(ty) || !DdhCamFinite(tz)) return 0;
-    const float dx = sx - tx, dy = sy - ty, dz = sz - tz;
-    const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (!(dist > 5.0f && dist < 5000.0f)) return 0;
-    src[0] = sx; src[1] = sy; src[2] = sz;
-    tgt[0] = tx; tgt[1] = ty; tgt[2] = tz;
-    return 1;
-}
-
-static int DdhReadModelCamera(const char* path)
+/* 直接从已加载的模型对象内存读取相机：模型帧 ctrl 的 +0x140/+0x260 指向
+   引擎模型对象，Ent_Portrait 实测相机源点位于 model+0x3C、目标点位于 model+0x64。
+   不调用 Storm，不读物理文件。 */
+static int DdhReadModelCameraFromMemory(int ctrl, const char* path)
 {
     if (!path || !path[0]) return 0;
 
@@ -1977,33 +1841,35 @@ static int DdhReadModelCamera(const char* path)
         return 1;
     }
 
-    /* 复活后 Storm 状态可能已失效：限制总读取次数，超限直接放弃（回退配置相机）。 */
-    const LONG reads = InterlockedIncrement(&g_ddhStormReadCount);
-    if (reads > 64) return 0;
-
-    const DWORD timingStart = GetTickCount();
-    unsigned char* buf = NULL;
-    unsigned got = 0;
-    if (!DdhStormLoadFile(path, &buf, &got)) return 0;
-    const DWORD timingLoad = GetTickCount();
-
-    float src[3] = { 0 }, tgt[3] = { 0 };
-    int ok = 0;
-    unsigned foundAt = 0;
-    __try
+    uint32_t model = 0;
+    if (ctrl)
     {
-        for (unsigned i = 0; i + 8 < got; ++i)
+        __try { model = *(uint32_t*)(uintptr_t)(ctrl + 0x140); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { model = 0; }
+        if (!model)
         {
-            if (memcmp(buf + i, "CAMS", 4) != 0) continue;
-            const unsigned chunk = *(const unsigned*)(buf + i + 4);
-            const unsigned start = i + 8;
-            if (chunk < 120 || start + 120 > got) continue;
-            /* 两种对齐都试：有的模型 CAMS 前有 4 字节头部，有的没有。 */
-            if (DdhCamTryParse(buf, got, start, 4, src, tgt)) { ok = 1; foundAt = i; break; }
-            if (DdhCamTryParse(buf, got, start, 0, src, tgt)) { ok = 1; foundAt = i; break; }
+            __try { model = *(uint32_t*)(uintptr_t)(ctrl + 0x260); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { model = 0; }
         }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+    if (!model || model < 0x10000u || model > 0x7FFFFFFFu)
+    {
+        LogLine("ModelCam[mem]: no model ctrl=0x%X", ctrl);
+        return 0;
+    }
+
+    /* 引擎模型对象的相机布局（Ent_Portrait 实测）：
+       +0x3C 源点(3f)，+0x64 目标点(3f)。 */
+    float src[3] = { 0 }, tgt[3] = { 0 };
+    __try { memcpy(src, (const void*)(uintptr_t)(model + 0x3C), sizeof(src)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __try { memcpy(tgt, (const void*)(uintptr_t)(model + 0x64), sizeof(tgt)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    const float dx = src[0] - tgt[0], dy = src[1] - tgt[1], dz = src[2] - tgt[2];
+    const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    const int ok = DdhCamFinite(src[0]) && DdhCamFinite(src[1]) && DdhCamFinite(src[2]) &&
+                   DdhCamFinite(tgt[0]) && DdhCamFinite(tgt[1]) && DdhCamFinite(tgt[2]) &&
+                   dist > 5.0f && dist < 5000.0f;
 
     if (g_ddhCamCacheCount < DDH_CAM_CACHE_MAX)
     {
@@ -2016,41 +1882,19 @@ static int DdhReadModelCamera(const char* path)
             g_ddhCamCache[slot].tgt[k] = tgt[k];
         }
     }
-
-    const DWORD timingEnd = GetTickCount();
-    if (timingEnd - timingStart >= 2)
-        LogLine("ModelCam[timing]: size=%u load=%u parse=%u total=%u ms ok=%d path=%s",
-                got, timingLoad - timingStart, timingEnd - timingLoad,
-                timingEnd - timingStart, ok, path);
-    if (!ok) { LogLine("ModelCam[none]: %s", path); return 0; }
+    if (InterlockedIncrement(&g_ddhModelCamMemLogged) <= 12)
+        LogLine("ModelCam[mem]: model=0x%X ok=%d src=%.2f,%.2f,%.2f tgt=%.2f,%.2f,%.2f",
+                model, ok, src[0], src[1], src[2], tgt[0], tgt[1], tgt[2]);
+    if (!ok) return 0;
     for (int k = 0; k < 3; ++k)
     {
         g_ddhModelCamSrc[k] = src[k];
         g_ddhModelCamTgt[k] = tgt[k];
     }
-    LogLine("ModelCam[parse]: CAMS@%u src=%.2f,%.2f,%.2f tgt=%.2f,%.2f,%.2f",
-            foundAt, src[0], src[1], src[2], tgt[0], tgt[1], tgt[2]);
     return 1;
 }
 
 
-/* 由主模型派生肖像路径：去掉扩展名 + _Portrait，先试 .mdx 再试 .mdl。 */
-static int DdhBuildPortraitPath(const char* main, char* out, size_t cap)
-{
-    if (!main || !main[0] || !out || cap < 16) return 0;
-    char stem[DDH_UNIT_ICON_CAP] = { 0 };
-    strncpy_s(stem, sizeof(stem), main, _TRUNCATE);
-    char* dot = strrchr(stem, '.');
-    if (dot) *dot = 0;
-    static const char* exts[2] = { "_Portrait.mdx", "_Portrait.mdl" };
-    for (int i = 0; i < 2; ++i)
-    {
-        char cand[DDH_UNIT_ICON_CAP] = { 0 };
-        sprintf_s(cand, sizeof(cand), "%s%s", stem, exts[i]);
-        if (DdhModelFileExists(cand)) { strncpy_s(out, cap, cand, _TRUNCATE); return 1; }
-    }
-    return 0;
-}
 static bool DdhUnitModelResolve(uint32_t code, char* out, size_t cap)
 {
     if (!out || cap < 16 || !code) return false;
