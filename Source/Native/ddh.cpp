@@ -1703,7 +1703,7 @@ static bool DdhUnitIconResolve(uint32_t code, char* out, size_t cap)
     return out[0] != 0;
 }
 
-/* ---- 单位类型模型路径：阵亡总结 3D 模型用（优先 portrait） ---- */
+/* ---- 单位类型模型路径：阵亡总结 3D 模型用（引擎已按“肖像优先，缺失回退主模型”选好） ---- */
 static bool DdhUnitModelText(uint32_t address, char* out, size_t cap)
 {
     if (!out || cap < 8 || address < 0x10000u || address > 0x7FFFFFFFu) return false;
@@ -1718,29 +1718,72 @@ static bool DdhUnitModelText(uint32_t address, char* out, size_t cap)
             if (!c) break;
             if (c < 0x20 || c == 0x7F) return false;
         }
-        if (length < 5 || length >= cap || p[length] != 0) return false;
+        if (length < 4 || length >= cap || p[length] != 0) return false;
 
-        bool mdx = false;
+        bool model = false;
         for (size_t i = 0; i + 4u <= length; ++i)
         {
-            if (p[i] == '.' && _stricmp((const char*)p + i, ".mdx") == 0)
+            if (p[i] != '.') continue;
+            if (_stricmp((const char*)p + i, ".mdx") == 0 ||
+                _stricmp((const char*)p + i, ".mdl") == 0)
             {
-                mdx = true;
+                model = true;
                 break;
             }
         }
-        if (!mdx) return false;
+        if (!model) return false;
 
         memcpy(out, p, length);
         out[length] = 0;
         for (char* q = out; *q; ++q)
-        {
             if (*q == '/') *q = '\\';
-            if (*q == ' ') return false;
-        }
         return true;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return false; }
+}
+
+/* GetUnitData 返回的单位类型数据：+0x34 是主模型，+0x38 是引擎选定的模型。
+   有肖像时 +0x38 为 `_portrait.mdx`；没有肖像时引擎直接把它填成主模型。
+   因此阵亡总结只需要读 +0x38，天然满足“击杀者单位肖像优先，没有则主模型”，
+   且全程不调用 Storm / 不派生 _Portrait。 */
+#define DDH_OFF_UNIT_TYPE_MAIN_MODEL     0x34u
+#define DDH_OFF_UNIT_TYPE_ACTIVE_MODEL   0x38u
+
+static bool DdhUnitTypeModelField(uintptr_t data, uint32_t offset, char* out, size_t cap)
+{
+    if (!data) return false;
+    uint32_t value = 0;
+    __try { value = *(const uint32_t*)(uintptr_t)(data + offset); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return DdhUnitModelText(value, out, cap);
+}
+
+/* 判断肖像路径是否就是主模型派生的同名肖像（Blizzard 和地图自定义模型都遵循
+   <主模型>_portrait.mdx 约定）。用于扫描回退时排除父单位继承来的肖像。 */
+static bool DdhModelPortraitMatchesMain(const char* mainModel, const char* portrait)
+{
+    if (!mainModel || !mainModel[0] || !portrait || !portrait[0]) return false;
+
+    char mainBase[DDH_UNIT_ICON_CAP] = { 0 };
+    strncpy_s(mainBase, sizeof(mainBase), mainModel, _TRUNCATE);
+    for (char* q = mainBase; *q; ++q)
+        if (*q == '/') *q = '\\';
+    char* dot = strrchr(mainBase, '.');
+    if (dot) *dot = 0;
+    if (!mainBase[0]) return false;
+
+    char expected[DDH_UNIT_ICON_CAP] = { 0 };
+    sprintf_s(expected, sizeof(expected), "%s_Portrait", mainBase);
+
+    char portBase[DDH_UNIT_ICON_CAP] = { 0 };
+    strncpy_s(portBase, sizeof(portBase), portrait, _TRUNCATE);
+    for (char* q = portBase; *q; ++q)
+        if (*q == '/') *q = '\\';
+
+    const size_t expectedLen = strlen(expected);
+    if (_strnicmp(portBase, expected, expectedLen) != 0) return false;
+    return _stricmp(portBase + expectedLen, ".mdx") == 0 ||
+           _stricmp(portBase + expectedLen, ".mdl") == 0;
 }
 
 static void DdhUnitModelStore(uint32_t code, const char* path)
@@ -2010,11 +2053,19 @@ static bool DdhUnitModelResolve(uint32_t code, char* out, size_t cap)
     __except (EXCEPTION_EXECUTE_HANDLER) { data = 0; }
     if (!data) return false;
 
+    /* 引擎字段 +0x38 已经是“单位肖像；没有肖像时就是主模型”，
+       直接用即可满足需求，且不调用 Storm、不派生 _Portrait。 */
+    if (DdhUnitTypeModelField(data, DDH_OFF_UNIT_TYPE_ACTIVE_MODEL, out, cap))
+        return true;
+    /* 极少数类型没有 +0x38 时，至少取主模型。 */
+    if (DdhUnitTypeModelField(data, DDH_OFF_UNIT_TYPE_MAIN_MODEL, out, cap))
+        return true;
+
+    /* 回退：扫描类型数据，只使用与主模型同名的肖像，避免父单位继承的肖像串到自定义模型上。 */
     char mainModel[DDH_UNIT_ICON_CAP] = { 0 };
     char portrait[DDH_UNIT_ICON_CAP] = { 0 };
     char text[DDH_UNIT_ICON_CAP] = { 0 };
 
-    int customMain = 0;
     for (uint32_t i = 0; i < 0x300; ++i)
     {
         uint32_t value = 0;
@@ -2022,15 +2073,7 @@ static bool DdhUnitModelResolve(uint32_t code, char* out, size_t cap)
         if (!DdhUnitModelText(value, text, sizeof(text))) continue;
         const int isPortrait = (strstr(text, "_portrait") != NULL) || (strstr(text, "_Portrait") != NULL);
         if (isPortrait) { if (!portrait[0]) strncpy_s(portrait, sizeof(portrait), text, _TRUNCATE); continue; }
-        const int isModel = (strstr(text, ".mdx") != NULL) || (strstr(text, ".MDX") != NULL) ||
-                            (strstr(text, ".mdl") != NULL) || (strstr(text, ".MDL") != NULL);
-        if (!mainModel[0] && isModel)
-        {
-            strncpy_s(mainModel, sizeof(mainModel), text, _TRUNCATE);
-            /* 非暴雪目录 = 地图导入的自定义模型，通常没有 _Portrait 变体。 */
-            customMain = !((strstr(text, "units\\") || strstr(text, "Units\\") ||
-                            strstr(text, "buildings\\") || strstr(text, "Buildings\\")));
-        }
+        if (!mainModel[0]) strncpy_s(mainModel, sizeof(mainModel), text, _TRUNCATE);
     }
     for (uint32_t i = 0; i < 0x300 && (!portrait[0] || !mainModel[0]); ++i)
     {
@@ -2044,28 +2087,16 @@ static bool DdhUnitModelResolve(uint32_t code, char* out, size_t cap)
             if (!DdhUnitModelText(value, text, sizeof(text))) continue;
             const int isPortrait = (strstr(text, "_portrait") != NULL) || (strstr(text, "_Portrait") != NULL);
             if (isPortrait) { if (!portrait[0]) strncpy_s(portrait, sizeof(portrait), text, _TRUNCATE); continue; }
-            const int isModel = (strstr(text, ".mdx") != NULL) || (strstr(text, ".MDX") != NULL) ||
-                                (strstr(text, ".mdl") != NULL) || (strstr(text, ".MDL") != NULL);
-            if (!mainModel[0] && isModel)
-            {
-                strncpy_s(mainModel, sizeof(mainModel), text, _TRUNCATE);
-                customMain = !((strstr(text, "units\\") || strstr(text, "Units\\") ||
-                                strstr(text, "buildings\\") || strstr(text, "Buildings\\")));
-            }
+            if (!mainModel[0]) strncpy_s(mainModel, sizeof(mainModel), text, _TRUNCATE);
         }
     }
-    /* 自定义模型：先按 <主模型>_Portrait 找一个真实存在的肖像（地图常自带），
-       找不到才用主模型；暴雪模型仍走原有“优先半身像”规则。 */
-    if (customMain && mainModel[0])
+    if (portrait[0] && DdhModelPortraitMatchesMain(mainModel, portrait))
     {
-        /* 自定义模型直接用主模型：不再调用 Storm 判断 _Portrait 是否存在。
-           复活后地图档案会重挂载，Storm 的状态失效，任何调用都可能崩。 */
-        strncpy_s(out, cap, mainModel, _TRUNCATE);
+        strncpy_s(out, cap, portrait, _TRUNCATE);
         return true;
     }
-    /* 暴雪模型：优先半身像，其次主模型。 */
-    if (portrait[0]) { strncpy_s(out, cap, portrait, _TRUNCATE); return true; }
     if (mainModel[0]) { strncpy_s(out, cap, mainModel, _TRUNCATE); return true; }
+    if (portrait[0]) { strncpy_s(out, cap, portrait, _TRUNCATE); return true; }
     return false;
 }
 
