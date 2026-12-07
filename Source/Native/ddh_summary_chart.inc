@@ -9,6 +9,7 @@
 #define DDH_SUMMARY_CHART_BAR_MAX 104
 #define DDH_SUMMARY_CHART_TEXT_MAX 64
 #define DDH_SUMMARY_CHART_TIMER 0xDDF1u
+#define DDH_SUMMARY_MODEL_TIMER 0xDDF6u   /* 面板先显示，模型稍后再建，避免弹出瞬间卡顿 */
 #define DDH_UI_LAYOUT_SUB 0xB4u
 
 typedef uint32_t (__fastcall *fn_ddh_summary_getgame_t)(uint32_t, uint32_t);
@@ -152,7 +153,7 @@ static int DdhModel2ReadCamAuto(void)
     static DWORD last = 0;
     static int v = 0;
     const DWORD now = GetTickCount();
-    if (last == 0 || now - last > 1000) { last = now; v = DdhModelCfgInt("model_cam_auto", 1); }
+    if (last == 0 || now - last > 1000) { last = now; v = DdhModelCfgInt("model_cam_auto", 0); }
     return v ? 1 : 0;
 }
 static int DdhModel2ReadGlowSlot(void)
@@ -881,6 +882,7 @@ static float g_ddhSummaryH = 0.32f;
 static float g_ddhSummaryFont = 0.0135f;
 static volatile LONG g_ddhSummaryCollapsed = 1;
 static volatile LONG g_ddhSummaryShown = 0;
+static volatile LONG g_ddhSummaryPrewarmed = 0;
 static volatile LONG g_ddhSummaryHideAt = 0;
 static volatile LONG g_ddhSummaryLogCount = 0;
 
@@ -1240,6 +1242,7 @@ static void DdhSummaryChartAdd(int bucket, int type, uint32_t addr, uint32_t cod
 
 static int DdhSummaryChartBuild(uint32_t victim)
 {
+    const DWORD timingStart = GetTickCount();
     memset(&g_ddhSummaryChart, 0, sizeof(g_ddhSummaryChart));
     g_ddhSummaryChart.fatalOwnerPid = 0xFFFFFFFFu;
     if (!g_shm || !victim) return 0;
@@ -1254,6 +1257,7 @@ static int DdhSummaryChartBuild(uint32_t victim)
         const DdhEvent* e = &g_shm->ev[(seq - 1u) % cap];
         if (e->seq == seq && e->victim == victim) { endTick = e->tickMs; break; }
     }
+    const DWORD timingFind = GetTickCount();
     if (!endTick) return 0;
     g_ddhSummaryChart.victim = victim;
     g_ddhSummaryChart.endTick = endTick;
@@ -1272,6 +1276,10 @@ static int DdhSummaryChartBuild(uint32_t victim)
     {
         const uint32_t seq = count - k;
         const DdhEvent* e = &g_shm->ev[(seq - 1u) % cap];
+        /* 事件环按时间递增；走到 10 秒窗口外就不必再扫更老的记录。 */
+        if (e->seq == seq && e->tickMs <= endTick && endTick - e->tickMs >=
+            DDH_SUMMARY_CHART_SECONDS * 1000u)
+            break;
         if (e->seq != seq || e->victim != victim) continue;
         if (!g_ddhSummaryChart.victimCode) g_ddhSummaryChart.victimCode = e->victimCode;
         if (e->hpValid && e->hpBefore > 0.0f && e->hpAfter <= 0.0f &&
@@ -1299,6 +1307,7 @@ static int DdhSummaryChartBuild(uint32_t victim)
                                e->actual - effective, e->sourceName);
     }
 
+    const DWORD timingScan = GetTickCount();
     for (int i = 0; i < DDH_SUMMARY_CHART_SECONDS; ++i)
         if (g_ddhSummaryChart.total[i] > g_ddhSummaryChart.maxTotal)
             g_ddhSummaryChart.maxTotal = g_ddhSummaryChart.total[i];
@@ -1317,6 +1326,11 @@ static int DdhSummaryChartBuild(uint32_t victim)
         }
     }
     g_ddhSummaryChart.valid = g_ddhSummaryChart.maxTotal > 0.01f ? 1 : 0;
+    const DWORD timingEnd = GetTickCount();
+    if (timingEnd - timingStart >= 2)
+        LogLine("SummaryBuildTiming: find=%u scan=%u sort=%u total=%u ms events=%u",
+                timingFind - timingStart, timingScan - timingFind,
+                timingEnd - timingScan, timingEnd - timingStart, scan);
     return 1;
 }
 
@@ -1797,19 +1811,56 @@ static void DdhSummaryModelSync(void)
         return;
     }
     const int collapsed = g_ddhSummaryCollapsed != 0;
+    const DWORD timingStart = GetTickCount();
     if (collapsed)
         g_ddhModel2Visible = DdhModel2Update(g_ddhSummaryChart.fatalCode,
             g_ddhSummaryX - 0.004f, g_ddhSummaryY - 0.006f, 0.090f, 0.078f);
     else
         g_ddhModel2Visible = DdhModel2Update(g_ddhSummaryChart.fatalCode,
             g_ddhSummaryX + 0.318f, g_ddhSummaryY - 0.020f, 0.055f, 0.055f);
+    const DWORD timingUpdate = GetTickCount();
     if (!g_ddhModel2Visible) DdhModel2Hide();
+    const DWORD timingHide = GetTickCount();
+    if (timingHide - timingStart >= 3)
+        LogLine("SummaryModelTiming: update=%u hide=%u total=%u ms collapsed=%d visible=%d",
+                timingUpdate - timingStart, timingHide - timingUpdate,
+                timingHide - timingStart, collapsed, g_ddhModel2Visible);
     /* 缩版模型占用头像区时隐藏 2D 图标；展开版的 2D 图标位于红框标题区，
        与右侧 3D 模型同时显示。 */
     {
         const uint32_t iconFrame = DdhSummaryIconFrame(10);
         if (iconFrame && collapsed)
             DdhSummaryFrameShow(iconFrame, g_ddhModel2Visible ? 0u : 1u);
+    }
+}
+
+/* 第一次伤害后预创建阵亡总结的全部帧，避免第一次死亡弹出时现建帧卡顿。
+   只创建并隐藏，不显示数据；真实阵亡时直接复用。 */
+static void DdhSummaryPrewarm(void)
+{
+    if (InterlockedCompareExchange(&g_ddhSummaryPrewarmed, 1, 0) != 0) return;
+    if (!DdhSummaryDisplayEnabled()) return;
+    __try
+    {
+        if (!DdhSummaryInitUi()) return;
+        if (!DdhSummaryGetUi()) return;
+        memset(&g_ddhSummaryChart, 0, sizeof(g_ddhSummaryChart));
+        g_ddhSummaryChart.valid = 1;
+        g_ddhSummaryChart.fatalOwnerPid = 0xFFFFFFFFu;
+        InterlockedExchange(&g_ddhSummaryCollapsed, 0);
+        DdhSummaryChartRender();
+        InterlockedExchange(&g_ddhSummaryCollapsed, 1);
+        DdhSummaryChartRender();
+        for (int i = 0; i < DDH_SUMMARY_CHART_SECONDS; ++i)
+            for (int t = 0; t < DDH_SUMMARY_CHART_TYPES; ++t)
+                DdhSummaryBarFrame(64 + i * DDH_SUMMARY_CHART_TYPES + t);
+        DdhSummaryHideFrames();
+        g_ddhSummaryChart.valid = 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        LogLine("阵亡总结：预创建帧异常 code=%08X（已吞掉）",
+                (unsigned)GetExceptionCode());
     }
 }
 
@@ -1820,6 +1871,8 @@ static bool DdhSummaryChartShow(uint32_t victim)
     if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0) &&
         g_ddhSummaryChart.valid && g_ddhSummaryChart.victim == victim)
         return true;
+
+    const DWORD timingStart = GetTickCount();
 
     /* 复活/重开时引擎会重建 UI 并销毁挂在它下面的帧，而我们的句柄还留着。
        这里“只丢句柄、不碰旧帧”：直接从 0 开始重新创建，避免往已释放对象上写。 */
@@ -1832,13 +1885,27 @@ static bool DdhSummaryChartShow(uint32_t victim)
     g_ddhModel2GlowColor = 0;
 
     if (!DdhSummaryInitUi()) return false;
+    const DWORD timingInit = GetTickCount();
     if (!DdhSummaryChartBuild(victim)) return false;
+    const DWORD timingBuild = GetTickCount();
     InterlockedExchange(&g_ddhSummaryCollapsed, 1);
     DdhSummaryChartRender();
-    DdhSummaryModelSync();   /* 画完数值再同步模型，保证模型在最后显示 */
+    const DWORD timingRender = GetTickCount();
     InterlockedExchange(&g_ddhSummaryShown, 1);
+    /* 面板先显示；模型帧/相机/模型加载放到 120ms 后的一次性定时器里，
+       避免“弹出阵亡总结”这一帧同时承担建帧和模型加载而卡顿。 */
+    if (g_gameWnd)
+        SetTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER, 120u, NULL);
+    else
+        DdhSummaryModelSync();
+    const DWORD timingModel = GetTickCount();
     InterlockedExchange(&g_ddhSummaryHideAt, (LONG)(GetTickCount() + 20000u));
     if (g_gameWnd) SetTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER, 500u, NULL);
+    if (timingModel - timingStart >= 5)
+        LogLine("SummaryTiming: init=%u build=%u render=%u model=%u total=%u ms",
+                timingInit - timingStart, timingBuild - timingInit,
+                timingRender - timingBuild, timingModel - timingRender,
+                timingModel - timingStart);
     if (InterlockedIncrement(&g_ddhSummaryLogCount) <= 10)
         LogLine("阵亡总结：原生面板已显示（victim=0x%08X，10 秒总伤 %.0f，来源 %d）",
                 victim, (double)g_ddhSummaryChart.maxTotal,
@@ -1874,8 +1941,16 @@ static bool DdhSummaryChartClick(int px, int py)
 
     InterlockedExchange(&g_ddhSummaryCollapsed,
                         g_ddhSummaryCollapsed ? 0 : 1);
+    if (g_gameWnd) KillTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER);
+    const DWORD timingStart = GetTickCount();
     DdhSummaryChartRender();
+    const DWORD timingRender = GetTickCount();
     DdhSummaryModelSync();   /* 切换布局后同步模型 */
+    const DWORD timingModel = GetTickCount();
+    if (timingModel - timingStart >= 3)
+        LogLine("SummaryToggleTiming: render=%u model=%u total=%u ms collapsed=%d",
+                timingRender - timingStart, timingModel - timingRender,
+                timingModel - timingStart, g_ddhSummaryCollapsed);
     InterlockedExchange(&g_ddhSummaryHideAt, (LONG)(GetTickCount() + 20000u));
     LogLine("阵亡总结：已切换为%s", g_ddhSummaryCollapsed ? "缩版" : "展开");
     return true;
@@ -1896,8 +1971,11 @@ static bool DdhSummaryChartToggleVisible(void)
     if (!g_ddhSummaryChart.valid)
         return false;
     DdhSummaryChartRender();
-    DdhSummaryModelSync();
     InterlockedExchange(&g_ddhSummaryShown, 1);
+    if (g_gameWnd)
+        SetTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER, 120u, NULL);
+    else
+        DdhSummaryModelSync();
     InterlockedExchange(&g_ddhSummaryHideAt, (LONG)(GetTickCount() + 20000u));
     if (g_gameWnd) SetTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER, 500u, NULL);
     LogLine("阵亡总结：按 ~ 重新显示");
@@ -1933,7 +2011,11 @@ static void DdhSummaryChartHide(void)
     else
         DdhSummaryResetFrames(0);
     InterlockedExchange(&g_ddhSummaryHideAt, 0);
-    if (g_gameWnd) KillTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER);
+    if (g_gameWnd)
+    {
+        KillTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER);
+        KillTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER);
+    }
 }
 
 static bool DdhSummaryChartCloseVisible(void)

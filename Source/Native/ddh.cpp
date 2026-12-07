@@ -1814,9 +1814,12 @@ static void DdhUnitModelStore(uint32_t code, const char* path)
    老版 Storm：SFileOpenFileEx / SFileGetFileSize / SFileReadFile / SFileCloseFile（扁平名）
    新版 Storm：?FileExists@SFile@@SGHPBD@Z / ?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z
               / ?Unload@SFile@@SGHPAX@Z（C++ 修饰名） */
-typedef int  (__cdecl* pfn_sfile_exists)(const char*);
-typedef unsigned (__cdecl* pfn_sfile_loadfile)(const char*, void**, unsigned*, unsigned, void*);
-typedef int  (__cdecl* pfn_sfile_unload)(void*);
+/* 这三个新版 Storm 导出是 C++ 静态成员函数，修饰名里的 SG 表示 __stdcall。
+   若按 __cdecl 调用，被调函数和调用方会各清一次栈，导致每次读模型后栈偏移
+   20 字节；历史 P183/相机读取异常和这里有关。 */
+typedef int  (__stdcall* pfn_sfile_exists)(const char*);
+typedef unsigned (__stdcall* pfn_sfile_loadfile)(const char*, void**, unsigned*, unsigned, void*);
+typedef int  (__stdcall* pfn_sfile_unload)(void*);
 
 static int  DdhStormResolve(void)
 {
@@ -1978,9 +1981,11 @@ static int DdhReadModelCamera(const char* path)
     const LONG reads = InterlockedIncrement(&g_ddhStormReadCount);
     if (reads > 64) return 0;
 
+    const DWORD timingStart = GetTickCount();
     unsigned char* buf = NULL;
     unsigned got = 0;
     if (!DdhStormLoadFile(path, &buf, &got)) return 0;
+    const DWORD timingLoad = GetTickCount();
 
     float src[3] = { 0 }, tgt[3] = { 0 };
     int ok = 0;
@@ -2012,6 +2017,11 @@ static int DdhReadModelCamera(const char* path)
         }
     }
 
+    const DWORD timingEnd = GetTickCount();
+    if (timingEnd - timingStart >= 2)
+        LogLine("ModelCam[timing]: size=%u load=%u parse=%u total=%u ms ok=%d path=%s",
+                got, timingLoad - timingStart, timingEnd - timingLoad,
+                timingEnd - timingStart, ok, path);
     if (!ok) { LogLine("ModelCam[none]: %s", path); return 0; }
     for (int k = 0; k < 3; ++k)
     {
@@ -4511,6 +4521,9 @@ static void DdhShowSummaryText(const char* utf8)
 
 static void DdhSelfSummaryShow(void)
 {
+    /* 第一次伤害事件时预创建总结帧，避免第一次死亡弹出时现建帧造成卡顿。 */
+    if (InterlockedCompareExchange(&g_ddhSummaryPrewarmed, 0, 0) == 0)
+        DdhSummaryPrewarm();
     if (!DdhSummaryDisplayEnabled())
     {
         InterlockedExchange(&g_selfSummary.pending, 0);
@@ -5498,6 +5511,21 @@ static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
             LogLine("阵亡总结：定时器异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+        }
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wp == DDH_SUMMARY_MODEL_TIMER)
+    {
+        KillTimer(hwnd, DDH_SUMMARY_MODEL_TIMER);
+        if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0))
+        {
+            __try { DdhSummaryModelSync(); }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                LogLine("阵亡总结：模型延迟同步异常 code=%08X（已吞掉）",
+                        (unsigned)GetExceptionCode());
+            }
         }
         return 0;
     }
