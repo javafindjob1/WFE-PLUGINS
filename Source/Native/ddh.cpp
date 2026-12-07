@@ -1772,7 +1772,7 @@ static bool DdhModelPortraitMatchesMain(const char* mainModel, const char* portr
     if (dot) *dot = 0;
     if (!mainBase[0]) return false;
 
-    char expected[DDH_UNIT_ICON_CAP] = { 0 };
+    char expected[DDH_UNIT_ICON_CAP + 16] = { 0 };
     sprintf_s(expected, sizeof(expected), "%s_Portrait", mainBase);
 
     char portBase[DDH_UNIT_ICON_CAP] = { 0 };
