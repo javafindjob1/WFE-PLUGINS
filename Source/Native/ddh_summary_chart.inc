@@ -181,6 +181,7 @@ static uint32_t       g_ddhNatDzModelScale     = 0;
 static uint32_t       g_ddhNatDzGetPortrait   = 0;
 static uint32_t       g_ddhNatDzModelColor    = 0;
 static uint32_t       g_ddhNatDzModelTex      = 0;
+static uint32_t       g_ddhNatDzModelWideScreen = 0;
 static uint32_t       g_ddhNatDzSetVertexColor = 0;
 static uint32_t       g_ddhNatDzFrameGetW     = 0;
 static uint32_t       g_ddhNatDzFrameGetH     = 0;
@@ -242,6 +243,7 @@ static void DdhModel2Init(void)
     if (!g_ddhNatDzGetPortrait)    g_ddhNatDzGetPortrait = FindNativeFunc("DzFrameGetPortrait");
     if (!g_ddhNatDzModelColor)     g_ddhNatDzModelColor = FindNativeFunc("DzFrameSetModelColor");
     if (!g_ddhNatDzModelTex)       g_ddhNatDzModelTex = FindNativeFunc("DzFrameSetModelTexture");
+    if (!g_ddhNatDzModelWideScreen) g_ddhNatDzModelWideScreen = FindNativeFunc("DzFrameSetModelEnableWideScreen");
     if (!g_ddhNatDzSetVertexColor) g_ddhNatDzSetVertexColor = FindNativeFunc("DzFrameSetVertexColor");
     if (!g_ddhNatDzFrameGetW)      g_ddhNatDzFrameGetW = FindNativeFunc("DzFrameGetWidth");
     if (!g_ddhNatDzFrameGetH)      g_ddhNatDzFrameGetH = FindNativeFunc("DzFrameGetHeight");
@@ -587,6 +589,22 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         g_ddhModel2NeedReshow = 1;   /* 相机应用后做一次隐/显，避免首帧空白 */
         g_ddhModel2Color = ownerColor;
         g_ddhGlowSlot = glowSlot;
+    }
+
+    /* UI 宽屏补丁：模型帧按当前宽高比修正视口，和示例地图
+       “界面_ui模型设置宽屏补丁.w3x” 的 DzFrameSetModelEnableWideScreen 一致。 */
+    if (g_ddhNatDzModelWideScreen)
+    {
+        DWORD wideEx = 0;
+        __try
+        {
+            ((void (__cdecl*)(int, int))(uintptr_t)g_ddhNatDzModelWideScreen)(ctrl, 1);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { wideEx = GetExceptionCode(); }
+        static int wideLogged = 0;
+        if (InterlockedIncrement((volatile LONG*)&wideLogged) <= 4)
+            LogLine("Summary3D[wide]: enable ctrl=0x%X exc=%08X",
+                    ctrl, (unsigned)wideEx);
     }
 
     /* 模型参数只在新模型上设置一次：这套 DzAPI 的 Scale/Position 是累加的，
@@ -1786,10 +1804,12 @@ static void DdhSummaryModelSync(void)
         g_ddhModel2Visible = DdhModel2Update(g_ddhSummaryChart.fatalCode,
             g_ddhSummaryX + 0.318f, g_ddhSummaryY - 0.020f, 0.055f, 0.055f);
     if (!g_ddhModel2Visible) DdhModel2Hide();
-    /* 模型显示后要立刻把同位置的 2D 类型图标藏起来，否则会和模型叠在一起（看起来“画了两遍”）。 */
+    /* 缩版模型占用头像区时隐藏 2D 图标；展开版的 2D 图标位于红框标题区，
+       与右侧 3D 模型同时显示。 */
     {
         const uint32_t iconFrame = DdhSummaryIconFrame(10);
-        if (iconFrame) DdhSummaryFrameShow(iconFrame, g_ddhModel2Visible ? 0u : 1u);
+        if (iconFrame && collapsed)
+            DdhSummaryFrameShow(iconFrame, g_ddhModel2Visible ? 0u : 1u);
     }
 }
 
