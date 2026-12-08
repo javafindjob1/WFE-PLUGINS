@@ -97,11 +97,12 @@ static uint32_t       g_ddhNatDzModelSize        = 0;
 static uint32_t       g_ddhModelPanel           = 0;
 static uint32_t       g_ddhModel2Ctrl          = 0;
 static int            g_ddhModel2TexTheme    = -1;
-/* 模型大小：基准值在应用相机配置时记录；缩版按 1.3 倍显示。
-   sizeState 记录当前生效的布局（-1 未应用，0 展开，1 缩版），
-   切换布局时只重设大小，不重复调用 Scale/Position/相机。 */
-static float          g_ddhModel2BaseSize     = 1.0f;
-static int            g_ddhModel2SizeState    = -1;
+/* 缩版放大：不改模型大小，按 1.3 倍把相机源点拉近目标点，保持取景中心不偏移。
+   基础相机在应用配置时记录；camZoomState 记录当前布局（-1 未应用，0 展开，1 缩版）。 */
+static float          g_ddhModel2BaseCamSrc[3] = { 0.0f, 0.0f, 0.0f };
+static float          g_ddhModel2BaseCamTgt[3] = { 0.0f, 0.0f, 0.0f };
+static int            g_ddhModel2CamZoomState  = -1;
+#define DDH_MODEL2_COLLAPSED_ZOOM 1.3f
 
 /* 相机配置也放 SQLite：键 model_cam，值是一行 7 个数
    "srcx srcy srcz tgtx tgty tgtz size"（和原来的 ddh_model_cam.txt 格式一致）。 */
@@ -728,18 +729,22 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                 ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelScale)(ctrl, &sx3, &sy3, &sz3);
             if (g_ddhNatDzModelPos)
                 ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelPos)(ctrl, &mpx, &mpy, &mpz);
+            /* 记录基础相机：缩版只把源点沿视线拉近，目标点保持不变，模型仍居中。 */
+            g_ddhModel2BaseCamSrc[0] = csx; g_ddhModel2BaseCamSrc[1] = csy; g_ddhModel2BaseCamSrc[2] = csz;
+            g_ddhModel2BaseCamTgt[0] = ctx2; g_ddhModel2BaseCamTgt[1] = cty2; g_ddhModel2BaseCamTgt[2] = ctz2;
             if (g_ddhNatDzModelCamSrc)
-                ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamSrc)(ctrl, &csx, &csy, &csz);
+            {
+                const float zf = g_ddhSummaryCollapsed ? (1.0f / DDH_MODEL2_COLLAPSED_ZOOM) : 1.0f;
+                float zsx = ctx2 + (csx - ctx2) * zf;
+                float zsy = cty2 + (csy - cty2) * zf;
+                float zsz = ctz2 + (csz - ctz2) * zf;
+                ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamSrc)(ctrl, &zsx, &zsy, &zsz);
+                g_ddhModel2CamZoomState = g_ddhSummaryCollapsed ? 1 : 0;
+            }
             if (g_ddhNatDzModelCamTgt)
                 ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamTgt)(ctrl, &ctx2, &cty2, &ctz2);
             if (g_ddhNatDzModelSize)
-            {
-                /* 缩版模型放大 30%，展开版用相机配置的基准大小。 */
-                g_ddhModel2BaseSize = msz;
-                float applied = msz * (g_ddhSummaryCollapsed ? 1.3f : 1.0f);
-                ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &applied);
-                g_ddhModel2SizeState = g_ddhSummaryCollapsed ? 1 : 0;
-            }
+                ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &msz);
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
         g_ddhModel2ParamsCode = killerCode;
@@ -748,21 +753,25 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                 csx, csy, csz, ctx2, cty2, ctz2, msz, hasCamCfg);
     }
 
-    /* 展开/缩版切换：只重设模型大小（缩版 1.3 倍），不动相机/位置/缩放。 */
-    if (g_ddhNatDzModelSize && g_ddhModel2SizeState >= 0)
+    /* 展开/缩版切换：只重设相机源点（缩版拉近 1/1.3），目标点不动。
+       不改模型大小/位置/缩放，避免缩放绕模型原点导致画面偏移，也避免累加。 */
+    if (g_ddhNatDzModelCamSrc && g_ddhModel2CamZoomState >= 0)
     {
         const int collapsedNow = g_ddhSummaryCollapsed ? 1 : 0;
-        if (g_ddhModel2SizeState != collapsedNow)
+        if (g_ddhModel2CamZoomState != collapsedNow)
         {
-            const float applied = g_ddhModel2BaseSize * (collapsedNow ? 1.3f : 1.0f);
+            const float zf = collapsedNow ? (1.0f / DDH_MODEL2_COLLAPSED_ZOOM) : 1.0f;
+            const float zsx = g_ddhModel2BaseCamTgt[0] + (g_ddhModel2BaseCamSrc[0] - g_ddhModel2BaseCamTgt[0]) * zf;
+            const float zsy = g_ddhModel2BaseCamTgt[1] + (g_ddhModel2BaseCamSrc[1] - g_ddhModel2BaseCamTgt[1]) * zf;
+            const float zsz = g_ddhModel2BaseCamTgt[2] + (g_ddhModel2BaseCamSrc[2] - g_ddhModel2BaseCamTgt[2]) * zf;
             __try
             {
-                ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &applied);
+                ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamSrc)(ctrl, &zsx, &zsy, &zsz);
             }
             __except (EXCEPTION_EXECUTE_HANDLER) { }
-            g_ddhModel2SizeState = collapsedNow;
-            LogLine("Summary3D[size]: collapsed=%d base=%.2f applied=%.2f",
-                    collapsedNow, g_ddhModel2BaseSize, applied);
+            g_ddhModel2CamZoomState = collapsedNow;
+            LogLine("Summary3D[zoom]: collapsed=%d src=%.2f,%.2f,%.2f",
+                    collapsedNow, zsx, zsy, zsz);
         }
     }
         if (g_ddhModel2NeedReshow && g_ddhNatDzFrameShow)
