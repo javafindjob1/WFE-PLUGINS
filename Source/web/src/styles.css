@@ -1849,6 +1849,25 @@ html[data-skin] ::-webkit-scrollbar-thumb {
   line-height: 1.5;
 }
 
+.settings-avatar-row {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+}
+
+.settings-avatar-row label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: rgba(219, 205, 172, 0.9);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.settings-avatar-row input {
+  accent-color: #c8a34a;
+}
+
 .settings-field {
   display: grid;
   gap: 6px;

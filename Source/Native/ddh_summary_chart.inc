@@ -9,7 +9,6 @@
 #define DDH_SUMMARY_CHART_BAR_MAX 104
 #define DDH_SUMMARY_CHART_TEXT_MAX 64
 #define DDH_SUMMARY_CHART_TIMER 0xDDF1u
-#define DDH_SUMMARY_MODEL_TIMER 0xDDF6u   /* 面板先显示，模型稍后再建，避免弹出瞬间卡顿 */
 #define DDH_UI_LAYOUT_SUB 0xB4u
 
 typedef uint32_t (__fastcall *fn_ddh_summary_getgame_t)(uint32_t, uint32_t);
@@ -205,20 +204,26 @@ static int DdhModel2Enabled(void)
 #if !DDH_CHART_3D_ENABLED
     return 0;
 #else
-    static int cached = -1;
-    if (cached >= 0) return cached;
-    /* 开关存 app_settings.model_enabled（默认 1）；环境变量 DDH_3D_MODEL2 可强制覆盖，
-       旧的 %TEMP%\ddh_model2.on 文件仍兼容。 */
-    int on = 1;
-    __try { on = DdhDbReadAppSettingInt("model_enabled", 1) ? 1 : 0; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { on = 1; }
-    char buf[16] = { 0 };
-    const DWORD n = GetEnvironmentVariableA("DDH_3D_MODEL2", buf, (DWORD)sizeof(buf));
-    if (n > 0 && n < (DWORD)sizeof(buf))
-        on = !(buf[0] == '0' || buf[0] == 'n' || buf[0] == 'N' || buf[0] == 'f' || buf[0] == 'F');
-    if (!on && DdhModel2FlagFile()) on = 1;   /* 旧文件开关仍然可以强制开启 */
-    cached = on;
-    return on;
+    static DWORD last = 0;
+    static int cached = 0;
+    const DWORD now = GetTickCount();
+    if (last == 0 || now - last > 1000)
+    {
+        last = now;
+        /* 开关存 app_settings.model_enabled（默认 1 = 3D，0 = 2D 图标）；
+           桌面设置保存后 1 秒内生效。环境变量 DDH_3D_MODEL2 可强制覆盖，
+           旧的 %TEMP%\ddh_model2.on 文件仍兼容。 */
+        int on = 1;
+        __try { on = DdhDbReadAppSettingInt("model_enabled", 1) ? 1 : 0; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { on = 1; }
+        char buf[16] = { 0 };
+        const DWORD n = GetEnvironmentVariableA("DDH_3D_MODEL2", buf, (DWORD)sizeof(buf));
+        if (n > 0 && n < (DWORD)sizeof(buf))
+            on = !(buf[0] == '0' || buf[0] == 'n' || buf[0] == 'N' || buf[0] == 'f' || buf[0] == 'F');
+        if (!on && DdhModel2FlagFile()) on = 1;   /* 旧文件开关仍然可以强制开启 */
+        cached = on;
+    }
+    return cached;
 #endif
 }
 
@@ -1906,12 +1911,8 @@ static bool DdhSummaryChartShow(uint32_t victim)
     DdhSummaryChartRender();
     const DWORD timingRender = GetTickCount();
     InterlockedExchange(&g_ddhSummaryShown, 1);
-    /* 面板先显示；模型帧/相机/模型加载放到 120ms 后的一次性定时器里，
-       避免“弹出阵亡总结”这一帧同时承担建帧和模型加载而卡顿。 */
-    if (g_gameWnd)
-        SetTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER, 120u, NULL);
-    else
-        DdhSummaryModelSync();
+    /* 3D 模式在本次显示里直接建模型；2D 模式不建。不再先画 2D 图标再换模型。 */
+    DdhSummaryModelSync();
     const DWORD timingModel = GetTickCount();
     InterlockedExchange(&g_ddhSummaryHideAt, (LONG)(GetTickCount() + 20000u));
     if (g_gameWnd) SetTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER, 500u, NULL);
@@ -1955,7 +1956,6 @@ static bool DdhSummaryChartClick(int px, int py)
 
     InterlockedExchange(&g_ddhSummaryCollapsed,
                         g_ddhSummaryCollapsed ? 0 : 1);
-    if (g_gameWnd) KillTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER);
     const DWORD timingStart = GetTickCount();
     DdhSummaryChartRender();
     const DWORD timingRender = GetTickCount();
@@ -1986,10 +1986,7 @@ static bool DdhSummaryChartToggleVisible(void)
         return false;
     DdhSummaryChartRender();
     InterlockedExchange(&g_ddhSummaryShown, 1);
-    if (g_gameWnd)
-        SetTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER, 120u, NULL);
-    else
-        DdhSummaryModelSync();
+    DdhSummaryModelSync();
     InterlockedExchange(&g_ddhSummaryHideAt, (LONG)(GetTickCount() + 20000u));
     if (g_gameWnd) SetTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER, 500u, NULL);
     LogLine("阵亡总结：按 ~ 重新显示");
@@ -2025,11 +2022,7 @@ static void DdhSummaryChartHide(void)
     else
         DdhSummaryResetFrames(0);
     InterlockedExchange(&g_ddhSummaryHideAt, 0);
-    if (g_gameWnd)
-    {
-        KillTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER);
-        KillTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER);
-    }
+    if (g_gameWnd) KillTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER);
 }
 
 static bool DdhSummaryChartCloseVisible(void)

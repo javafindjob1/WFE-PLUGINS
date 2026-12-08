@@ -527,20 +527,30 @@ function loadSettlementPage(request: {
         </div>
 
         <div class="settings-model">
-          <strong>阵亡总结 3D 模型</strong>
-          <small>相机留空则用模型自带相机，读不到时用默认值；改完按两下 ~ 生效。</small>
-          <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>启用 3D 模型</strong><small>model_enabled</small></span>
-            <input type="checkbox" v-model="settingsDraftModelEnabled" :disabled="settingsLoading || settingsSaving" />
-            <span class="settings-switch" aria-hidden="true"><i /></span>
+          <strong>阵亡总结头像</strong>
+          <small>选择 2D 类型图标或 3D 模型；3D 直接读取内存中的模型相机，2D 不创建模型帧。</small>
+          <div class="settings-avatar-row">
+            <label>
+              <input type="radio" :value="false" v-model="settingsDraftModelEnabled"
+                     :disabled="settingsLoading || settingsSaving" />
+              <span>2D 图标</span>
+            </label>
+            <label>
+              <input type="radio" :value="true" v-model="settingsDraftModelEnabled"
+                     :disabled="settingsLoading || settingsSaving" />
+              <span>3D 模型</span>
+            </label>
+          </div>
+          <label class="settings-field">
+            <span>相机（7 个数：srcx srcy srcz tgtx tgty tgtz size；仅 3D）</span>
+            <input v-model="settingsDraftModelCam" type="text" spellcheck="false"
+                   :disabled="settingsLoading || settingsSaving || !settingsDraftModelEnabled"
+                   placeholder="留空 = 内存模型相机" />
           </label>
           <label class="settings-field">
-            <span>相机（7 个数：srcx srcy srcz tgtx tgty tgtz size）</span>
-            <input v-model="settingsDraftModelCam" type="text" spellcheck="false" placeholder="留空 = 模型自带相机" />
-          </label>
-          <label class="settings-field">
-            <span>光晕槽（-1 跟随玩家，0..23；保留项）</span>
-            <input v-model.number="settingsDraftModelGlowSlot" type="number" min="-1" max="23" />
+            <span>光晕槽（-1 跟随玩家，0..23；仅 3D，保留项）</span>
+            <input v-model.number="settingsDraftModelGlowSlot" type="number" min="-1" max="23"
+                   :disabled="settingsLoading || settingsSaving || !settingsDraftModelEnabled" />
           </label>
         </div>
 

@@ -5359,21 +5359,6 @@ static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     }
 
-    if (msg == WM_TIMER && wp == DDH_SUMMARY_MODEL_TIMER)
-    {
-        KillTimer(hwnd, DDH_SUMMARY_MODEL_TIMER);
-        if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0))
-        {
-            __try { DdhSummaryModelSync(); }
-            __except (EXCEPTION_EXECUTE_HANDLER)
-            {
-                LogLine("阵亡总结：模型延迟同步异常 code=%08X（已吞掉）",
-                        (unsigned)GetExceptionCode());
-            }
-        }
-        return 0;
-    }
-
     if (msg == WM_TIMER && wp == DDH_SELFTEST_TIMER)
     {
         int done = 0;
