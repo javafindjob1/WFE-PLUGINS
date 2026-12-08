@@ -514,6 +514,8 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             }
         }
     }
+    /* 缩版高度增加 60%：模型框高度同比放大，宽度保持不变。 */
+    if (g_ddhSummaryCollapsed) ph *= 1.6f;
     float cx = x + pw * 0.5f;
     float cy = y - ph * 0.5f;
     float dx = cx - 0.4f;
@@ -1485,7 +1487,7 @@ static void DdhSummaryApplyLayout(void)
     const float fullH = 0.32f;
     g_ddhSummaryCollapsed = g_ddhSummaryCollapsed ? 1 : 0;
     g_ddhSummaryW = g_ddhSummaryCollapsed ? 0.082f : fullW;
-    g_ddhSummaryH = g_ddhSummaryCollapsed ? 0.100f : fullH;
+    g_ddhSummaryH = g_ddhSummaryCollapsed ? 0.160f : fullH;
     float x = g_ddhSummaryCollapsed
         ? g_ddhSummaryWantX + fullW - g_ddhSummaryW
         : g_ddhSummaryWantX;
@@ -1528,14 +1530,14 @@ static void DdhSummaryChartRenderCollapsed(void)
     {
         DdhModel2Hide();
         DdhSummaryIconBordered(11, g_ddhSummaryChart.fatalCode,
-            g_ddhSummaryX + 0.018f, g_ddhSummaryY - 0.008f, 0.046f, 0.061f);
+            g_ddhSummaryX + 0.018f, g_ddhSummaryY - 0.008f, 0.046f, 0.098f);
     }
 
     const float left = g_ddhSummaryX + 0.014f;
     const float right = g_ddhSummaryX + g_ddhSummaryW - 0.014f;
     const float width = right > left ? right - left : 0.0f;
-    const float y0 = g_ddhSummaryY - 0.075f;
-    const float y1 = g_ddhSummaryY - 0.082f;
+    const float y0 = g_ddhSummaryY - 0.140f;
+    const float y1 = g_ddhSummaryY - 0.147f;
     float cursor = left;
     const float denominator = grand > 0.01f ? grand : 1.0f;
     for (int t = 0; t < DDH_SUMMARY_CHART_TYPES; ++t)
