@@ -97,6 +97,11 @@ static uint32_t       g_ddhNatDzModelSize        = 0;
 static uint32_t       g_ddhModelPanel           = 0;
 static uint32_t       g_ddhModel2Ctrl          = 0;
 static int            g_ddhModel2TexTheme    = -1;
+/* 模型大小：基准值在应用相机配置时记录；缩版按 1.3 倍显示。
+   sizeState 记录当前生效的布局（-1 未应用，0 展开，1 缩版），
+   切换布局时只重设大小，不重复调用 Scale/Position/相机。 */
+static float          g_ddhModel2BaseSize     = 1.0f;
+static int            g_ddhModel2SizeState    = -1;
 
 /* 相机配置也放 SQLite：键 model_cam，值是一行 7 个数
    "srcx srcy srcz tgtx tgty tgtz size"（和原来的 ddh_model_cam.txt 格式一致）。 */
@@ -728,13 +733,37 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             if (g_ddhNatDzModelCamTgt)
                 ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamTgt)(ctrl, &ctx2, &cty2, &ctz2);
             if (g_ddhNatDzModelSize)
-                ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &msz);
+            {
+                /* 缩版模型放大 30%，展开版用相机配置的基准大小。 */
+                g_ddhModel2BaseSize = msz;
+                float applied = msz * (g_ddhSummaryCollapsed ? 1.3f : 1.0f);
+                ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &applied);
+                g_ddhModel2SizeState = g_ddhSummaryCollapsed ? 1 : 0;
+            }
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
         g_ddhModel2ParamsCode = killerCode;
         if (hasCamCfg) g_ddhCamCfgCode = camHash;
         LogLine("Summary3D[cam]: src=%.2f,%.2f,%.2f tgt=%.2f,%.2f,%.2f size=%.2f cfg=%d",
                 csx, csy, csz, ctx2, cty2, ctz2, msz, hasCamCfg);
+    }
+
+    /* 展开/缩版切换：只重设模型大小（缩版 1.3 倍），不动相机/位置/缩放。 */
+    if (g_ddhNatDzModelSize && g_ddhModel2SizeState >= 0)
+    {
+        const int collapsedNow = g_ddhSummaryCollapsed ? 1 : 0;
+        if (g_ddhModel2SizeState != collapsedNow)
+        {
+            const float applied = g_ddhModel2BaseSize * (collapsedNow ? 1.3f : 1.0f);
+            __try
+            {
+                ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &applied);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { }
+            g_ddhModel2SizeState = collapsedNow;
+            LogLine("Summary3D[size]: collapsed=%d base=%.2f applied=%.2f",
+                    collapsedNow, g_ddhModel2BaseSize, applied);
+        }
     }
         if (g_ddhModel2NeedReshow && g_ddhNatDzFrameShow)
         {
