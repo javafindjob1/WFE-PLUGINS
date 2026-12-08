@@ -53,24 +53,25 @@ $env:INCLUDE = "$($msvc.Root)\include;$sdkInc\ucrt;$sdkInc\shared;$sdkInc\um"
 $env:LIB     = "$($msvc.Root)\lib\x86;$sdkLib\ucrt\x86;$sdkLib\um\x86"
 $env:PATH    = (Split-Path $msvc.Cl -Parent) + ';' + $env:PATH
 
-# SDK version dir is also needed to locate mt.exe (embed the injector manifest).
+# SDK version dir is also needed to locate rc.exe (embedded UI resources).
 $sdkVer = Split-Path $sdkInc -Leaf
+$sdkRoot = Split-Path (Split-Path $sdkInc -Parent) -Parent
+$rc = Join-Path $sdkRoot "bin\$sdkVer\x86\rc.exe"
+if (-not (Test-Path $rc)) {
+    $rc = Join-Path $sdkRoot "bin\$sdkVer\x64\rc.exe"
+}
+if (-not (Test-Path $rc)) { Die "rc.exe not found under $sdkRoot\bin\$sdkVer" }
 
 Write-Host "cl: $($msvc.Cl)" -ForegroundColor DarkGray
+Write-Host "rc: $rc" -ForegroundColor DarkGray
 
 Write-Host "== 1/2 combined $dllName ==" -ForegroundColor Cyan
-& $msvc.Cl /nologo /LD /O2 /MD /EHsc /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I"sqlite" /I"third_party\detours" /DSQLITE_THREADSAFE=1 /DSQLITE_OMIT_LOAD_EXTENSION ddh.cpp "third_party\detours\detours.cpp" "third_party\detours\modules.cpp" "third_party\detours\disasm.cpp" "third_party\detours\image.cpp" "third_party\detours\creatwth.cpp" "third_party\detours\disolx86.cpp" "third_party\detours\disolx64.cpp" "third_party\detours\disolia64.cpp" "third_party\detours\disolarm.cpp" "third_party\detours\disolarm64.cpp" "sqlite\sqlite3.c" /link "/OUT:$dllName" /INCREMENTAL:NO user32.lib shell32.lib ole32.lib uuid.lib
+& $rc /nologo /fo ddh_ui_assets.res ddh_ui_assets.rc
+if ($LASTEXITCODE -ne 0) { Die "rc UI assets failed ($LASTEXITCODE)" }
+
+& $msvc.Cl /nologo /LD /O2 /MD /EHsc /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /I"sqlite" /I"third_party\detours" /DSQLITE_THREADSAFE=1 /DSQLITE_OMIT_LOAD_EXTENSION ddh.cpp ddh_ui_assets.res "third_party\detours\detours.cpp" "third_party\detours\modules.cpp" "third_party\detours\disasm.cpp" "third_party\detours\image.cpp" "third_party\detours\creatwth.cpp" "third_party\detours\disolx86.cpp" "third_party\detours\disolx64.cpp" "third_party\detours\disolia64.cpp" "third_party\detours\disolarm.cpp" "third_party\detours\disolarm64.cpp" "sqlite\sqlite3.c" /link "/OUT:$dllName" /INCREMENTAL:NO user32.lib shell32.lib ole32.lib uuid.lib
 if ($LASTEXITCODE -ne 0) { Die "combined $dllName build failed ($LASTEXITCODE)" }
 
-$panelBlp = Join-Path $root 'assets\ddh_panel.blp'
-if (Test-Path $panelBlp) {
-    Copy-Item -LiteralPath $panelBlp -Destination 'C:\3rd\war5\UI\ddh_panel.blp' -Force
-}
-$blankBlp = Join-Path $root 'assets\ddh_blank.blp'
-if (Test-Path $blankBlp) {
-    Copy-Item -LiteralPath $blankBlp -Destination 'C:\3rd\war5\UI\ddh_blank.blp' -Force
-}
-
-Remove-Item *.obj, *.exp, *.lib -ErrorAction SilentlyContinue
+Remove-Item *.obj, *.exp, *.lib, *.res -ErrorAction SilentlyContinue
 Write-Host '== done ==' -ForegroundColor Green
 Get-ChildItem $dllName | Select-Object Length, Name | Format-Table -AutoSize

@@ -1,0 +1,42 @@
+﻿IncludeFile "UI\FrameDef\Glue\StandardTemplates.fdf",
+Frame "BACKDROP" "DDHKillerModel" {
+    Width 0.03,
+    Height 0.03,
+    LayerStyle "SETSVIEWPORT|IGNORETRACKEVENTS",
+}
+
+Frame "BACKDROP" "DDHKillerModelRaw" {
+    Width 0.03,
+    Height 0.03,
+    LayerStyle "IGNORETRACKEVENTS",
+}
+
+Frame "BACKDROP" "DDHTooltipBackdrop" {
+    BackdropTileBackground,
+    BackdropBackgroundInsets 0.002 0.002 0.002 0.002,
+    BackdropBackground "UI\Widgets\ToolTips\Human\human-tooltip-background.blp",
+    BackdropCornerFlags "UL|UR|BL|BR|T|L|B|R",
+    BackdropCornerSize 0.01,
+    BackdropEdgeFile "UI\Widgets\BattleNet\bnet-dialoguebox-border.blp",
+    BackdropBlendAll,
+}
+
+Frame "SPRITE" "DDHUiModelSprite" {
+    Width 0.03,
+    Height 0.03,
+    LayerStyle "IGNORETRACKEVENTS",
+    BackgroundArt "UI\Feedback\Target\Target.mdx",
+}
+
+Frame "SPRITE" "DDHEntModelSprite" {
+    Width 0.03,
+    Height 0.03,
+    LayerStyle "IGNORETRACKEVENTS",
+    BackgroundArt "units\nightelf\Ent\Ent.mdx",
+}
+
+Frame "BACKDROP" "DDHModelSlot" {
+    Width 0.03,
+    Height 0.03,
+    LayerStyle "IGNORETRACKEVENTS",
+}

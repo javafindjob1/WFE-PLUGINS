@@ -1,0 +1,7 @@
+#include <windows.h>
+
+/* UI dependencies embedded in UDamageWatcher.dll.
+   Extracted to <game>\ui\ at startup so no separate ui\ files need deployment. */
+101 RCDATA "assets\\ddh_ui_model.toc"
+102 RCDATA "assets\\ddh_ui_model.fdf"
+103 RCDATA "assets\\ddh_blank.blp"

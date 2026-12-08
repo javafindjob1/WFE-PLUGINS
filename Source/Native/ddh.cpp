@@ -308,6 +308,7 @@ static char           g_logPath[MAX_PATH];
 
 
 static FILETIME       g_moduleLoadTime;
+static HMODULE        g_ddhSelfModule = NULL;
 static volatile LONG  g_stopAll = 0;         /* 1 = 所有后台线程尽快退出 */
 static HANDLE         g_scanWatchThread = NULL;
 static HANDLE         g_startupThread = NULL;
@@ -6685,9 +6686,71 @@ static DWORD WINAPI DdhStartupThread(LPVOID)
    linked directly into ddh.dll. This lets WFE finish enumerating additional
    libraries before the local event ring and game.dll patching begin. */
 
+static bool DdhWriteEmbeddedFile(int id, const char* path)
+{
+    HRSRC res = FindResourceA(g_ddhSelfModule, MAKEINTRESOURCEA(id), RT_RCDATA);
+    if (!res) return false;
+    const DWORD size = SizeofResource(g_ddhSelfModule, res);
+    HGLOBAL handle = LoadResource(g_ddhSelfModule, res);
+    if (!handle || !size) return false;
+    const void* data = LockResource(handle);
+    if (!data) return false;
+
+    HANDLE f = CreateFileA(path, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE)
+    {
+        const DWORD existing = GetFileSize(f, NULL);
+        bool same = false;
+        if (existing == size)
+        {
+            void* buf = malloc(size);
+            DWORD got = 0;
+            same = buf && ReadFile(f, buf, size, &got, NULL) &&
+                   got == size && memcmp(buf, data, size) == 0;
+            free(buf);
+        }
+        CloseHandle(f);
+        if (same) return true;
+    }
+
+    f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD wrote = 0;
+    const bool ok = WriteFile(f, data, size, &wrote, NULL) && wrote == size;
+    CloseHandle(f);
+    return ok;
+}
+
+/* 把内置的 UI 依赖解到 <game>\ui\，避免发布时单独部署 ui 文件。 */
+static void DdhExtractEmbeddedUi(void)
+{
+    if (!g_ddhSelfModule) return;
+    char exe[MAX_PATH] = { 0 };
+    const DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof(exe));
+    if (!n || n >= (DWORD)sizeof(exe)) return;
+    char* slash = strrchr(exe, '\\');
+    if (!slash) return;
+    slash[1] = 0;
+    char dir[MAX_PATH] = { 0 };
+    sprintf_s(dir, sizeof(dir), "%sui", exe);
+    CreateDirectoryA(dir, NULL);
+    char path[MAX_PATH] = { 0 };
+    sprintf_s(path, sizeof(path), "%s\\ddh_ui_model.toc", dir);
+    const bool toc = DdhWriteEmbeddedFile(101, path);
+    sprintf_s(path, sizeof(path), "%s\\ddh_ui_model.fdf", dir);
+    const bool fdf = DdhWriteEmbeddedFile(102, path);
+    sprintf_s(path, sizeof(path), "%s\\ddh_blank.blp", dir);
+    const bool blank = DdhWriteEmbeddedFile(103, path);
+    LogLine("UI 资源解包: dir=%s toc=%d fdf=%d blank=%d", dir, toc, fdf, blank);
+}
+
 static DWORD WINAPI DdhCoreAttachThread(LPVOID)
 {
     Sleep(3000);
+    DdhExtractEmbeddedUi();
     SetupShared();
     if (g_shm)
     {
@@ -6754,6 +6817,7 @@ BOOL APIENTRY DllMain(HMODULE mod, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
+        g_ddhSelfModule = mod;
         LogLine("ddh build marker %s", DDH_BUILD_TAG);
         SetUnhandledExceptionFilter(DdhCrashFilter);
         DdhSetPhase(100);
