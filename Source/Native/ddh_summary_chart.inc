@@ -354,8 +354,8 @@ static void DdhModel2LoadToc(void)
 {
     if (g_ddhTocTried || !g_ddhNatDzLoadToc) return;
     g_ddhTocTried = 1;
-    const char* tocs[] = { "ui\\ddh_ui_model.toc", "UI\\ddh_ui_model.toc" };
-    for (int t = 0; t < 2; ++t)
+    const char* tocs[] = { "ui\\ddh_ui_model.toc", "UI\\ddh_ui_model.toc", "ddh_ui_model.toc" };
+    for (int t = 0; t < 3; ++t)
     {
         __try { const uint32_t js = DdhMakeJassString(tocs[t]); ((void (__cdecl*)(uint32_t))(uintptr_t)g_ddhNatDzLoadToc)(js); }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
@@ -397,8 +397,8 @@ static int DdhModel2CreateChild(int panel)
     if (!g_ddhTocTried && g_ddhNatDzLoadToc)
     {
         g_ddhTocTried = 1;
-        const char* tocs[] = { "ui\\ddh_ui_model.toc", "UI\\ddh_ui_model.toc", "C:\\3rd\\war5\\ui\\ddh_ui_model.toc" };
-        for (int t = 0; t < 3; ++t)
+        const char* tocs[] = { "ui\\ddh_ui_model.toc", "UI\\ddh_ui_model.toc", "ddh_ui_model.toc", "C:\\3rd\\war5\\ui\\ddh_ui_model.toc" };
+        for (int t = 0; t < 4; ++t)
         {
             __try { const uint32_t js = DdhMakeJassString(tocs[t]); ((void (__cdecl*)(uint32_t))(uintptr_t)g_ddhNatDzLoadToc)(js); }
             __except (EXCEPTION_EXECUTE_HANDLER) { }

@@ -6745,6 +6745,14 @@ static void DdhExtractEmbeddedUi(void)
     sprintf_s(path, sizeof(path), "%s\\ddh_blank.blp", dir);
     const bool blank = DdhWriteEmbeddedFile(103, path);
     LogLine("UI 资源解包: dir=%s toc=%d fdf=%d blank=%d", dir, toc, fdf, blank);
+
+    /* 再往魔兽根目录放一份 toc/fdf，和示例地图把 fdf/toc 放在根目录的做法一致；
+       根目录的 toc 仍引用 UI\ddh_ui_model.fdf，实际加载 ui 目录那份。 */
+    sprintf_s(path, sizeof(path), "%sddh_ui_model.toc", exe);
+    const bool rootToc = DdhWriteEmbeddedFile(101, path);
+    sprintf_s(path, sizeof(path), "%sddh_ui_model.fdf", exe);
+    const bool rootFdf = DdhWriteEmbeddedFile(102, path);
+    LogLine("UI 资源解包(根目录): dir=%s toc=%d fdf=%d", exe, rootToc, rootFdf);
 }
 
 static DWORD WINAPI DdhCoreAttachThread(LPVOID)
