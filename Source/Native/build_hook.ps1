@@ -7,6 +7,14 @@ param()
 $ErrorActionPreference = 'Stop'
 $root = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 $dllName = 'UDamageWatcher.dll'
+
+# 构建标记：git 短哈希 + 工作区脏标记 + 时间，写进 DLL 日志
+$gitTag = 'dev'
+try { $gitTag = (& git -C $root rev-parse --short HEAD) } catch { }
+$gitDirty = ''
+try { if (& git -C $root status --porcelain Source/Native) { $gitDirty = '-dirty' } } catch { }
+$buildTag = "$gitTag$gitDirty " + (Get-Date -Format 'yyyy-MM-dd HH:mm')
+Set-Content -LiteralPath (Join-Path $root 'ddh_build.h') -Value ("#define DDH_BUILD_TAG `"$buildTag`"") -Encoding ASCII
 Set-Location $root
 
 function Die($m) { Write-Host $m -ForegroundColor Red; exit 1 }
@@ -57,6 +65,10 @@ if ($LASTEXITCODE -ne 0) { Die "combined $dllName build failed ($LASTEXITCODE)" 
 $panelBlp = Join-Path $root 'assets\ddh_panel.blp'
 if (Test-Path $panelBlp) {
     Copy-Item -LiteralPath $panelBlp -Destination 'C:\3rd\war5\UI\ddh_panel.blp' -Force
+}
+$blankBlp = Join-Path $root 'assets\ddh_blank.blp'
+if (Test-Path $blankBlp) {
+    Copy-Item -LiteralPath $blankBlp -Destination 'C:\3rd\war5\UI\ddh_blank.blp' -Force
 }
 
 Remove-Item *.obj, *.exp, *.lib -ErrorAction SilentlyContinue

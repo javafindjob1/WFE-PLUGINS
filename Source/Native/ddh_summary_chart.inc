@@ -363,10 +363,6 @@ static const char* DdhSummaryAvatarBorderTexture(void)
 {
     return "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp";
 }
-static const char* DdhSummaryAvatarBackgroundTexture(void)
-{
-    return "UI\\Widgets\\EscMenu\\Human\\human-options-menu-background.blp";
-}
 
 static int DdhModel2EnsurePanel(int jui)
 {
@@ -542,9 +538,9 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         return 0;
     }
 
-    /* 缩版模型框固定金色边框+深色主题底；展开版只保留 Black32 底、不加边框。 */
-    const char* bgTex = g_ddhSummaryCollapsed ? DdhSummaryAvatarBackgroundTexture()
-                                              : "Textures\\Black32.blp";
+    /* 模型框背景透明：用 ui\ddh_blank.blp 替换 JAPI 缺贴图绿底；
+       缩版只叠加金色边框，展开版不加边框。 */
+    const char* bgTex = "ui\\ddh_blank.blp";
     if (g_ddhSummarySetBackdrop)
     {
         const char* border = g_ddhSummaryCollapsed ? DdhSummaryAvatarBorderTexture() : NULL;
