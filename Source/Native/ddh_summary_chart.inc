@@ -357,17 +357,15 @@ static void DdhModel2LoadToc(void)
     }
 }
 
-static const char* DdhSummaryThemeBorderTexture(void)
+/* 缩版模型/头像框固定用金色原生边框与深色底，不再跟随种族主题，
+   避免暗夜精灵绿色枝叶在缩版小块上显得边框没有包住背景。 */
+static const char* DdhSummaryAvatarBorderTexture(void)
 {
-    static const char* borders[4] = {
-        "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp",
-        "UI\\Widgets\\EscMenu\\Orc\\orc-options-menu-border.blp",
-        "UI\\Widgets\\EscMenu\\Undead\\undead-options-menu-border.blp",
-        "UI\\Widgets\\EscMenu\\NightElf\\nightelf-options-menu-border.blp"
-    };
-    int theme = DdhSummaryThemeIndex();
-    if (theme < 0 || theme > 3) theme = 0;
-    return borders[theme];
+    return "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp";
+}
+static const char* DdhSummaryAvatarBackgroundTexture(void)
+{
+    return "UI\\Widgets\\EscMenu\\Human\\human-options-menu-background.blp";
 }
 
 static int DdhModel2EnsurePanel(int jui)
@@ -542,33 +540,34 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         return 0;
     }
 
-    /* 模型帧宿主 BACKDROP 默认无贴图会显示纯绿；用 Black32 盖住。
-       缩版再叠加种族主题边框，展开版只保留黑底，不加边框。 */
+    /* 缩版模型框固定金色边框+深色主题底；展开版只保留 Black32 底、不加边框。 */
+    const char* bgTex = g_ddhSummaryCollapsed ? DdhSummaryAvatarBackgroundTexture()
+                                              : "Textures\\Black32.blp";
     if (g_ddhSummarySetBackdrop)
     {
-        const char* border = g_ddhSummaryCollapsed ? DdhSummaryThemeBorderTexture() : NULL;
+        const char* border = g_ddhSummaryCollapsed ? DdhSummaryAvatarBorderTexture() : NULL;
         __try
         {
             ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
-                ((void*)(uintptr_t)panel, 0, "Textures\\Black32.blp", 0xFFu, 1u,
+                ((void*)(uintptr_t)panel, 0, bgTex, 0xFFu, 1u,
                  border, border ? 1u : 0u);
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
 
-    /* JAPI 模型帧的绿底是缺贴图占位；用 DzFrameSetTexture 给宿主面板设 Black32。
+    /* JAPI 模型帧的绿底是缺贴图占位；用 DzFrameSetTexture 给宿主面板设背景。
        不能只用 game.dll 的 SetBackdrop：JAPI 帧和 CBackdropFrame 不是同一类对象。 */
     if (g_ddhNatDzSetTexture)
     {
         __try
         {
             ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)g_ddhNatDzSetTexture)(
-                panel, DdhMakeJassString("Textures\\Black32.blp"), 0);
+                panel, DdhMakeJassString(bgTex), 0);
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
         static int bgLogged = 0;
         if (InterlockedIncrement((volatile LONG*)&bgLogged) <= 4)
-            LogLine("Summary3D[bg]: panel Black32");
+            LogLine("Summary3D[bg]: %s", bgTex);
     }
 
     /* model_extras：底光贴图与 alpha 这类“锦上添花”的 JAPI 调用先隔离，便于定位崩溃。 */
@@ -1245,7 +1244,7 @@ static void DdhSummaryIconBordered(int slot, uint32_t code,
     {
         ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
             ((void*)(uintptr_t)frame, 0, path, 0u, 0u,
-             DdhSummaryThemeBorderTexture(), 1u);
+             DdhSummaryAvatarBorderTexture(), 1u);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { }
     DdhSummarySetRect(frame, x, yTop, x + width, yTop - height);
