@@ -70,6 +70,10 @@ static struct
 
 static uint32_t g_ddhSummaryUi = 0;
 static uint32_t g_ddhSummaryBg = 0;
+static uint32_t g_ddhSummaryAvatarBorder = 0;
+static char g_ddhSummaryAvatarBorderTex[128] = { 0 };
+static float g_ddhModel2RectX0 = 0, g_ddhModel2RectY0 = 0;
+static float g_ddhModel2RectX1 = 0, g_ddhModel2RectY1 = 0;
 static int g_ddhSummaryThemeIndex = -1;
 static uint32_t g_ddhSummaryBars[DDH_SUMMARY_CHART_BAR_MAX];
 static char g_ddhSummaryBarTex[DDH_SUMMARY_CHART_BAR_MAX][64];
@@ -502,6 +506,10 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             }
         }
     }
+    g_ddhModel2RectX0 = x;
+    g_ddhModel2RectY0 = y;
+    g_ddhModel2RectX1 = x + pw;
+    g_ddhModel2RectY1 = y - ph;
     float cx = x + pw * 0.5f;
     float cy = y - ph * 0.5f;
     float dx = cx - 0.4f;
@@ -977,6 +985,7 @@ static void DdhSummaryFrameShow(uint32_t frame, int show)
 static void DdhSummaryHideFrames(void)
 {
     if (g_ddhSummaryBg) DdhSummaryFrameShow(g_ddhSummaryBg, 0);
+    if (g_ddhSummaryAvatarBorder) DdhSummaryFrameShow(g_ddhSummaryAvatarBorder, 0);
     for (int i = 0; i < DDH_SUMMARY_CHART_BAR_MAX; ++i)
         if (g_ddhSummaryBars[i]) DdhSummaryFrameShow(g_ddhSummaryBars[i], 0);
     for (int i = 0; i < DDH_SUMMARY_CHART_TEXT_MAX; ++i)
@@ -991,6 +1000,8 @@ static void DdhSummaryResetFrames(uint32_t ui)
     if (g_ddhSummaryUi == ui && g_ddhSummaryUi) return;
     g_ddhSummaryUi = ui;
     g_ddhSummaryBg = 0;
+    g_ddhSummaryAvatarBorder = 0;
+    g_ddhSummaryAvatarBorderTex[0] = 0;
     g_ddhSummaryThemeIndex = -1;
     g_ddhSummaryModel2Frame = 0;
     g_ddhSummaryModel2Code = 0;
@@ -1051,6 +1062,52 @@ static void DdhSummarySetBar(int slot, const char* texture,
     }
     DdhSummarySetRect(frame, x0, y0, x1, y1);
     DdhSummaryFrameShow(frame, 1);
+}
+
+/* 缩版头像/模型框的边框：只画种族主题边框，不画背景。 */
+static void DdhSummaryAvatarBorderDraw(int show, float x0, float y0, float x1, float y1)
+{
+    if (!show)
+    {
+        if (g_ddhSummaryAvatarBorder)
+            DdhSummaryFrameShow(g_ddhSummaryAvatarBorder, 0);
+        return;
+    }
+    if (!g_ddhSummaryAvatarBorder)
+    {
+        __try
+        {
+            g_ddhSummaryAvatarBorder =
+                ((fn_ddh_summary_create_backdrop_t)(uintptr_t)g_ddhSummaryCreateBackdrop)
+                    (g_ddhSummaryUi, 0, 0);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { g_ddhSummaryAvatarBorder = 0; }
+    }
+    if (!g_ddhSummaryAvatarBorder) return;
+
+    static const char* borders[4] = {
+        "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\Orc\\orc-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\Undead\\undead-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\NightElf\\nightelf-options-menu-border.blp"
+    };
+    int theme = DdhSummaryThemeIndex();
+    if (theme < 0 || theme > 3) theme = 0;
+    const char* tex = borders[theme];
+    if (_stricmp(g_ddhSummaryAvatarBorderTex, tex) != 0)
+    {
+        __try
+        {
+            ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
+                ((void*)(uintptr_t)g_ddhSummaryAvatarBorder, 0,
+                 NULL, 0u, 0u, tex, 1u);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        strncpy_s(g_ddhSummaryAvatarBorderTex, sizeof(g_ddhSummaryAvatarBorderTex),
+                  tex, _TRUNCATE);
+    }
+    DdhSummarySetRect(g_ddhSummaryAvatarBorder, x0, y0, x1, y1);
+    DdhSummaryFrameShow(g_ddhSummaryAvatarBorder, 1);
 }
 
 static uint32_t DdhSummaryTextFrame(int slot)
@@ -1828,6 +1885,24 @@ static void DdhSummaryChartRenderInner(void)
 
 static void DdhSummaryChartHide(void);
 
+static void DdhSummaryCollapsedAvatarBorder(int modelVisible)
+{
+    if (!g_ddhSummaryCollapsed)
+    {
+        DdhSummaryAvatarBorderDraw(0, 0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+    if (modelVisible && g_ddhModel2RectX1 > g_ddhModel2RectX0)
+    {
+        DdhSummaryAvatarBorderDraw(1, g_ddhModel2RectX0, g_ddhModel2RectY0,
+                                   g_ddhModel2RectX1, g_ddhModel2RectY1);
+        return;
+    }
+    const float x0 = g_ddhSummaryX + 0.018f;
+    const float y0 = g_ddhSummaryY - 0.008f;
+    DdhSummaryAvatarBorderDraw(1, x0, y0, x0 + 0.046f, y0 - 0.061f);
+}
+
 /* 模型同步：只在“显示 / 展开-缩版切换”时调用一次，渲染流程不再碰模型帧。 */
 static void DdhSummaryModelSync(void)
 {
@@ -1835,6 +1910,10 @@ static void DdhSummaryModelSync(void)
     {
         g_ddhModel2Visible = 0;
         DdhModel2Hide();
+        if (g_ddhSummaryChart.fatalCode)
+            DdhSummaryCollapsedAvatarBorder(0);
+        else
+            DdhSummaryAvatarBorderDraw(0, 0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
     const int collapsed = g_ddhSummaryCollapsed != 0;
@@ -1859,6 +1938,7 @@ static void DdhSummaryModelSync(void)
         if (iconFrame && collapsed)
             DdhSummaryFrameShow(iconFrame, g_ddhModel2Visible ? 0u : 1u);
     }
+    DdhSummaryCollapsedAvatarBorder(g_ddhModel2Visible);
 }
 
 /* 第一次伤害后预创建阵亡总结的全部帧，避免第一次死亡弹出时现建帧卡顿。
