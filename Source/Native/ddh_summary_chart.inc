@@ -70,10 +70,7 @@ static struct
 
 static uint32_t g_ddhSummaryUi = 0;
 static uint32_t g_ddhSummaryBg = 0;
-static uint32_t g_ddhSummaryAvatarBorder = 0;
-static char g_ddhSummaryAvatarBorderTex[128] = { 0 };
-static float g_ddhModel2RectX0 = 0, g_ddhModel2RectY0 = 0;
-static float g_ddhModel2RectX1 = 0, g_ddhModel2RectY1 = 0;
+static volatile LONG g_ddhSummaryCollapsed = 1;
 static int g_ddhSummaryThemeIndex = -1;
 static uint32_t g_ddhSummaryBars[DDH_SUMMARY_CHART_BAR_MAX];
 static char g_ddhSummaryBarTex[DDH_SUMMARY_CHART_BAR_MAX][64];
@@ -360,6 +357,19 @@ static void DdhModel2LoadToc(void)
     }
 }
 
+static const char* DdhSummaryThemeBorderTexture(void)
+{
+    static const char* borders[4] = {
+        "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\Orc\\orc-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\Undead\\undead-options-menu-border.blp",
+        "UI\\Widgets\\EscMenu\\NightElf\\nightelf-options-menu-border.blp"
+    };
+    int theme = DdhSummaryThemeIndex();
+    if (theme < 0 || theme > 3) theme = 0;
+    return borders[theme];
+}
+
 static int DdhModel2EnsurePanel(int jui)
 {
     if (g_ddhModelPanel) return (int)g_ddhModelPanel;
@@ -506,10 +516,6 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             }
         }
     }
-    g_ddhModel2RectX0 = x;
-    g_ddhModel2RectY0 = y;
-    g_ddhModel2RectX1 = x + pw;
-    g_ddhModel2RectY1 = y - ph;
     float cx = x + pw * 0.5f;
     float cy = y - ph * 0.5f;
     float dx = cx - 0.4f;
@@ -520,6 +526,9 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
            直接传 float 会被当成地址解引用，0.0 就是空指针 AV。 */
         ((void (__cdecl*)(int, int, int, int, const float*, const float*))(uintptr_t)g_ddhNatDzSetPoint)(ctrl, 4, jui, 4, &dx, &dy);
         ((void (__cdecl*)(int, const float*, const float*))(uintptr_t)g_ddhNatDzSetSize)(ctrl, &pw, &ph);
+        /* 宿主面板与模型同尺寸：面板背景 + 主题边框围住模型。 */
+        ((void (__cdecl*)(int, int, int, int, const float*, const float*))(uintptr_t)g_ddhNatDzSetPoint)(panel, 4, jui, 4, &dx, &dy);
+        ((void (__cdecl*)(int, const float*, const float*))(uintptr_t)g_ddhNatDzSetSize)(panel, &pw, &ph);
         ((void (__cdecl*)(uint32_t, uint32_t))(uintptr_t)g_ddhNatDzFrameShow)((uint32_t)ctrl, 1u);
         ((void (__cdecl*)(uint32_t, uint32_t))(uintptr_t)g_ddhNatDzFrameShow)((uint32_t)panel, 1u);
     }
@@ -533,8 +542,20 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         return 0;
     }
 
-    /* 模型帧的宿主 BACKDROP 默认没有贴图，会显示纯绿；用主题背景贴图把它盖住，
-       和阵亡总结卡片使用同一张底图，视觉上连成一体。 */
+    /* 模型帧宿主 BACKDROP 默认无贴图会显示纯绿；用 Black32 盖住。
+       缩版再叠加种族主题边框，展开版只保留黑底，不加边框。 */
+    if (g_ddhSummarySetBackdrop)
+    {
+        const char* border = g_ddhSummaryCollapsed ? DdhSummaryThemeBorderTexture() : NULL;
+        __try
+        {
+            ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
+                ((void*)(uintptr_t)panel, 0, "Textures\\Black32.blp", 0xFFu, 1u,
+                 border, border ? 1u : 0u);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+    }
+
     /* model_extras：底光贴图与 alpha 这类“锦上添花”的 JAPI 调用先隔离，便于定位崩溃。 */
     if (g_ddhNatDzSetTexture && DdhFlagOn("model_extras", "ddh_model_extras.on", NULL))
     {
@@ -907,7 +928,6 @@ static float g_ddhSummaryY = -0.10f;
 static float g_ddhSummaryW = 0.34f;
 static float g_ddhSummaryH = 0.32f;
 static float g_ddhSummaryFont = 0.0135f;
-static volatile LONG g_ddhSummaryCollapsed = 1;
 static volatile LONG g_ddhSummaryShown = 0;
 static volatile LONG g_ddhSummaryPrewarmed = 0;
 static volatile LONG g_ddhSummaryHideAt = 0;
@@ -985,7 +1005,6 @@ static void DdhSummaryFrameShow(uint32_t frame, int show)
 static void DdhSummaryHideFrames(void)
 {
     if (g_ddhSummaryBg) DdhSummaryFrameShow(g_ddhSummaryBg, 0);
-    if (g_ddhSummaryAvatarBorder) DdhSummaryFrameShow(g_ddhSummaryAvatarBorder, 0);
     for (int i = 0; i < DDH_SUMMARY_CHART_BAR_MAX; ++i)
         if (g_ddhSummaryBars[i]) DdhSummaryFrameShow(g_ddhSummaryBars[i], 0);
     for (int i = 0; i < DDH_SUMMARY_CHART_TEXT_MAX; ++i)
@@ -1000,8 +1019,6 @@ static void DdhSummaryResetFrames(uint32_t ui)
     if (g_ddhSummaryUi == ui && g_ddhSummaryUi) return;
     g_ddhSummaryUi = ui;
     g_ddhSummaryBg = 0;
-    g_ddhSummaryAvatarBorder = 0;
-    g_ddhSummaryAvatarBorderTex[0] = 0;
     g_ddhSummaryThemeIndex = -1;
     g_ddhSummaryModel2Frame = 0;
     g_ddhSummaryModel2Code = 0;
@@ -1062,52 +1079,6 @@ static void DdhSummarySetBar(int slot, const char* texture,
     }
     DdhSummarySetRect(frame, x0, y0, x1, y1);
     DdhSummaryFrameShow(frame, 1);
-}
-
-/* 缩版头像/模型框的边框：只画种族主题边框，不画背景。 */
-static void DdhSummaryAvatarBorderDraw(int show, float x0, float y0, float x1, float y1)
-{
-    if (!show)
-    {
-        if (g_ddhSummaryAvatarBorder)
-            DdhSummaryFrameShow(g_ddhSummaryAvatarBorder, 0);
-        return;
-    }
-    if (!g_ddhSummaryAvatarBorder)
-    {
-        __try
-        {
-            g_ddhSummaryAvatarBorder =
-                ((fn_ddh_summary_create_backdrop_t)(uintptr_t)g_ddhSummaryCreateBackdrop)
-                    (g_ddhSummaryUi, 0, 0);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) { g_ddhSummaryAvatarBorder = 0; }
-    }
-    if (!g_ddhSummaryAvatarBorder) return;
-
-    static const char* borders[4] = {
-        "UI\\Widgets\\EscMenu\\Human\\human-options-menu-border.blp",
-        "UI\\Widgets\\EscMenu\\Orc\\orc-options-menu-border.blp",
-        "UI\\Widgets\\EscMenu\\Undead\\undead-options-menu-border.blp",
-        "UI\\Widgets\\EscMenu\\NightElf\\nightelf-options-menu-border.blp"
-    };
-    int theme = DdhSummaryThemeIndex();
-    if (theme < 0 || theme > 3) theme = 0;
-    const char* tex = borders[theme];
-    if (_stricmp(g_ddhSummaryAvatarBorderTex, tex) != 0)
-    {
-        __try
-        {
-            ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
-                ((void*)(uintptr_t)g_ddhSummaryAvatarBorder, 0,
-                 NULL, 0u, 0u, tex, 1u);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) { }
-        strncpy_s(g_ddhSummaryAvatarBorderTex, sizeof(g_ddhSummaryAvatarBorderTex),
-                  tex, _TRUNCATE);
-    }
-    DdhSummarySetRect(g_ddhSummaryAvatarBorder, x0, y0, x1, y1);
-    DdhSummaryFrameShow(g_ddhSummaryAvatarBorder, 1);
 }
 
 static uint32_t DdhSummaryTextFrame(int slot)
@@ -1243,6 +1214,25 @@ static void DdhSummaryIcon(int slot, uint32_t code,
         strncpy_s(g_ddhSummaryIconTex[slot], sizeof(g_ddhSummaryIconTex[slot]),
                   path, _TRUNCATE);
     }
+    DdhSummarySetRect(frame, x, yTop, x + width, yTop - height);
+    DdhSummaryFrameShow(frame, 1);
+}
+
+/* 缩版 2D 头像：图标作为背景，叠加种族主题边框。 */
+static void DdhSummaryIconBordered(int slot, uint32_t code,
+                                   float x, float yTop, float width, float height)
+{
+    char path[DDH_UNIT_ICON_CAP] = { 0 };
+    if (!DdhUnitTypeIconPath(code, path, sizeof(path))) return;
+    uint32_t frame = DdhSummaryIconFrame(slot);
+    if (!frame) return;
+    __try
+    {
+        ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
+            ((void*)(uintptr_t)frame, 0, path, 0u, 0u,
+             DdhSummaryThemeBorderTexture(), 1u);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
     DdhSummarySetRect(frame, x, yTop, x + width, yTop - height);
     DdhSummaryFrameShow(frame, 1);
 }
@@ -1517,13 +1507,13 @@ static void DdhSummaryChartRenderCollapsed(void)
     if (g_ddhModel2Visible)
     {
         /* 缩版：模型已由“显示/切换”流程建好，这里只负责把类型图标藏起来。 */
-        const uint32_t iconFrame = DdhSummaryIconFrame(10);
+        const uint32_t iconFrame = DdhSummaryIconFrame(11);
         if (iconFrame) DdhSummaryFrameShow(iconFrame, 0);
     }
     else
     {
         DdhModel2Hide();
-        DdhSummaryIcon(10, g_ddhSummaryChart.fatalCode,
+        DdhSummaryIconBordered(11, g_ddhSummaryChart.fatalCode,
             g_ddhSummaryX + 0.018f, g_ddhSummaryY - 0.008f, 0.046f, 0.061f);
     }
 
@@ -1885,24 +1875,6 @@ static void DdhSummaryChartRenderInner(void)
 
 static void DdhSummaryChartHide(void);
 
-static void DdhSummaryCollapsedAvatarBorder(int modelVisible)
-{
-    if (!g_ddhSummaryCollapsed)
-    {
-        DdhSummaryAvatarBorderDraw(0, 0.0f, 0.0f, 0.0f, 0.0f);
-        return;
-    }
-    if (modelVisible && g_ddhModel2RectX1 > g_ddhModel2RectX0)
-    {
-        DdhSummaryAvatarBorderDraw(1, g_ddhModel2RectX0, g_ddhModel2RectY0,
-                                   g_ddhModel2RectX1, g_ddhModel2RectY1);
-        return;
-    }
-    const float x0 = g_ddhSummaryX + 0.018f;
-    const float y0 = g_ddhSummaryY - 0.008f;
-    DdhSummaryAvatarBorderDraw(1, x0, y0, x0 + 0.046f, y0 - 0.061f);
-}
-
 /* 模型同步：只在“显示 / 展开-缩版切换”时调用一次，渲染流程不再碰模型帧。 */
 static void DdhSummaryModelSync(void)
 {
@@ -1910,10 +1882,6 @@ static void DdhSummaryModelSync(void)
     {
         g_ddhModel2Visible = 0;
         DdhModel2Hide();
-        if (g_ddhSummaryChart.fatalCode)
-            DdhSummaryCollapsedAvatarBorder(0);
-        else
-            DdhSummaryAvatarBorderDraw(0, 0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
     const int collapsed = g_ddhSummaryCollapsed != 0;
@@ -1934,11 +1902,10 @@ static void DdhSummaryModelSync(void)
     /* 缩版模型占用头像区时隐藏 2D 图标；展开版的 2D 图标位于红框标题区，
        与右侧 3D 模型同时显示。 */
     {
-        const uint32_t iconFrame = DdhSummaryIconFrame(10);
+        const uint32_t iconFrame = DdhSummaryIconFrame(11);
         if (iconFrame && collapsed)
             DdhSummaryFrameShow(iconFrame, g_ddhModel2Visible ? 0u : 1u);
     }
-    DdhSummaryCollapsedAvatarBorder(g_ddhModel2Visible);
 }
 
 /* 第一次伤害后预创建阵亡总结的全部帧，避免第一次死亡弹出时现建帧卡顿。
