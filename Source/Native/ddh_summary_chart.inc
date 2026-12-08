@@ -1580,28 +1580,36 @@ static void DdhSummaryChartRenderInner(void)
     else
         DdhSummaryResetFrames(ui);
 
-    const int theme = DdhSummaryThemeIndex();
-    if (!g_ddhSummaryBg)
+    /* 缩版不显示背景和边框，只保留头像/模型与四类伤害彩条；展开版才有原生金框。 */
+    if (g_ddhSummaryCollapsed)
     {
-        __try { g_ddhSummaryBg = ((fn_ddh_summary_create_backdrop_t)(uintptr_t)g_ddhSummaryCreateBackdrop)(ui, 0, 0); }
-        __except (EXCEPTION_EXECUTE_HANDLER) { g_ddhSummaryBg = 0; }
+        if (g_ddhSummaryBg) DdhSummaryFrameShow(g_ddhSummaryBg, 0);
     }
-    if (g_ddhSummaryBg && g_ddhSummaryThemeIndex != theme)
+    else
     {
-        __try
+        const int theme = DdhSummaryThemeIndex();
+        if (!g_ddhSummaryBg)
         {
-            ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
-                ((void*)(uintptr_t)g_ddhSummaryBg, 0,
-                 themeBackgrounds[theme], 0xFFu, 1u,
-                 themeBorders[theme], 1u);
+            __try { g_ddhSummaryBg = ((fn_ddh_summary_create_backdrop_t)(uintptr_t)g_ddhSummaryCreateBackdrop)(ui, 0, 0); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { g_ddhSummaryBg = 0; }
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) { }
-        g_ddhSummaryThemeIndex = theme;
+        if (g_ddhSummaryBg && g_ddhSummaryThemeIndex != theme)
+        {
+            __try
+            {
+                ((fn_ddh_summary_setbackdrop_t)(uintptr_t)g_ddhSummarySetBackdrop)
+                    ((void*)(uintptr_t)g_ddhSummaryBg, 0,
+                     themeBackgrounds[theme], 0xFFu, 1u,
+                     themeBorders[theme], 1u);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { }
+            g_ddhSummaryThemeIndex = theme;
+        }
+        DdhSummarySetRect(g_ddhSummaryBg,
+                          g_ddhSummaryX - 0.012f, g_ddhSummaryY + 0.012f,
+                          g_ddhSummaryX + g_ddhSummaryW, g_ddhSummaryY - g_ddhSummaryH);
+        DdhSummaryFrameShow(g_ddhSummaryBg, 1);
     }
-    DdhSummarySetRect(g_ddhSummaryBg,
-                      g_ddhSummaryX - 0.012f, g_ddhSummaryY + 0.012f,
-                      g_ddhSummaryX + g_ddhSummaryW, g_ddhSummaryY - g_ddhSummaryH);
-    DdhSummaryFrameShow(g_ddhSummaryBg, 1);
     /* Keep a stable stack: black tracks, colored fills, then text. If a
        zero-damage type first acquires a colored bar in a later render, the new
        backdrop must not be appended above an existing text frame. */
