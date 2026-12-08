@@ -556,6 +556,21 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
 
+    /* JAPI 模型帧的绿底是缺贴图占位；用 DzFrameSetTexture 给宿主面板设 Black32。
+       不能只用 game.dll 的 SetBackdrop：JAPI 帧和 CBackdropFrame 不是同一类对象。 */
+    if (g_ddhNatDzSetTexture)
+    {
+        __try
+        {
+            ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)g_ddhNatDzSetTexture)(
+                panel, DdhMakeJassString("Textures\\Black32.blp"), 0);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        static int bgLogged = 0;
+        if (InterlockedIncrement((volatile LONG*)&bgLogged) <= 4)
+            LogLine("Summary3D[bg]: panel Black32");
+    }
+
     /* model_extras：底光贴图与 alpha 这类“锦上添花”的 JAPI 调用先隔离，便于定位崩溃。 */
     if (g_ddhNatDzSetTexture && DdhFlagOn("model_extras", "ddh_model_extras.on", NULL))
     {
