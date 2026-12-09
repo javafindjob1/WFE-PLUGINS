@@ -27,7 +27,6 @@ internal sealed class DesktopState
     public string BuildTime { get; set; } = "";
     public bool Connected { get; set; }
     public bool Ready { get; set; }
-    public bool AutoAttach { get; set; }
     public int Pid { get; set; }
     public string SessionId { get; set; } = "";
     public string GameVersion { get; set; } = "";

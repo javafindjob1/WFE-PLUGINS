@@ -429,13 +429,6 @@ internal sealed class DesktopWindow : Form
                     JsonString(root, "language"),
                     JsonString(root, "skin"));
                 Runtime.SaveAdvancedSettings(
-                    (int)JsonLong(root, "intervalMs", 50),
-                    JsonBool(root, "autoAttach", fallback: true),
-                    JsonString(root, "forceVersion"),
-                    JsonBool(root, "readPluginLog", fallback: true),
-                    JsonString(root, "pluginLogPath"),
-                    JsonString(root, "ignoreUnitNames"),
-                    JsonString(root, "allySlots"),
                     JsonBool(root, "debugLog", fallback: false),
                     JsonBool(root, "modelEnabled", fallback: true),
                     JsonBool(root, "modelSelftest", fallback: false),
@@ -443,9 +436,7 @@ internal sealed class DesktopWindow : Form
                     JsonBool(root, "mapScan", fallback: false),
                     JsonBool(root, "hookModel", fallback: false),
                     JsonBool(root, "engineProbe", fallback: false));
-                Runtime.SaveModelSettings(
-                    JsonString(root, "modelCam"),
-                    (int)JsonLong(root, "modelGlowSlot", -1));
+                Runtime.SaveModelSettings(JsonString(root, "modelCam"));
                 UpdateWindowTitle();
             }
             PostSettingsState(saved: action == "settings-save");
@@ -470,13 +461,6 @@ internal sealed class DesktopWindow : Form
                 language = Runtime.UiLanguage,
                 skin = Runtime.UiSkin,
                 debugLog = Runtime.DebugLog,
-                intervalMs = Runtime.IntervalMs,
-                autoAttach = Runtime.AutoAttach,
-                forceVersion = Runtime.ForceVersion,
-                readPluginLog = Runtime.ReadPluginLog,
-                pluginLogPath = Runtime.PluginLogPath,
-                ignoreUnitNames = Runtime.IgnoreUnitNames,
-                allySlots = Runtime.AllySlots,
                 modelEnabled = Runtime.ModelEnabled,
                 modelSelftest = Runtime.ModelSelftest,
                 modelPanelTest = Runtime.ModelPanelTest,
@@ -484,7 +468,6 @@ internal sealed class DesktopWindow : Form
                 hookModel = Runtime.HookModel,
                 engineProbe = Runtime.EngineProbe,
                 modelCam = Runtime.ModelCam,
-                modelGlowSlot = Runtime.ModelGlowSlot,
             },
         });
     }

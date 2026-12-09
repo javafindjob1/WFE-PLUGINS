@@ -63,13 +63,6 @@ const settingsDraftShowInGameDeathSummary = ref(true)
 const settingsDraftLanguage = ref<AppLanguage>('CN')
 const settingsDraftSkin = ref<AppSkin>('ember')
 const settingsDraftDebugLog = ref(false)
-const settingsDraftIntervalMs = ref(50)
-const settingsDraftAutoAttach = ref(true)
-const settingsDraftForceVersion = ref('')
-const settingsDraftReadPluginLog = ref(true)
-const settingsDraftPluginLogPath = ref('')
-const settingsDraftIgnoreUnitNames = ref('')
-const settingsDraftAllySlots = ref('')
 const settingsDraftModelEnabled = ref(true)
 const settingsDraftModelSelftest = ref(false)
 const settingsDraftModelPanelTest = ref(false)
@@ -77,7 +70,6 @@ const settingsDraftMapScan = ref(false)
 const settingsDraftHookModel = ref(false)
 const settingsDraftEngineProbe = ref(false)
 const settingsDraftModelCam = ref('')
-const settingsDraftModelGlowSlot = ref(-1)
 
 const desktop = computed(() => snapshot.value.desktop)
 const statusText = computed(() =>
@@ -93,13 +85,6 @@ watch(settings, value => {
   settingsDraftLanguage.value = value.language
   settingsDraftSkin.value = value.skin
   settingsDraftDebugLog.value = value.debugLog ?? false
-  settingsDraftIntervalMs.value = value.intervalMs ?? 50
-  settingsDraftAutoAttach.value = value.autoAttach ?? true
-  settingsDraftForceVersion.value = value.forceVersion ?? ''
-  settingsDraftReadPluginLog.value = value.readPluginLog ?? true
-  settingsDraftPluginLogPath.value = value.pluginLogPath ?? ''
-  settingsDraftIgnoreUnitNames.value = value.ignoreUnitNames ?? ''
-  settingsDraftAllySlots.value = value.allySlots ?? ''
   settingsDraftModelEnabled.value = value.modelEnabled ?? true
   settingsDraftModelSelftest.value = value.modelSelftest ?? false
   settingsDraftModelPanelTest.value = value.modelPanelTest ?? false
@@ -107,7 +92,6 @@ watch(settings, value => {
   settingsDraftHookModel.value = value.hookModel ?? false
   settingsDraftEngineProbe.value = value.engineProbe ?? false
   settingsDraftModelCam.value = value.modelCam ?? settingsDraftModelCam.value
-  settingsDraftModelGlowSlot.value = value.modelGlowSlot ?? -1
   setLanguage(value.language)
   setSkin(value.skin)
 })
@@ -129,13 +113,6 @@ function openSettings() {
   settingsDraftLanguage.value = settings.value?.language ?? currentLanguage.value
   settingsDraftSkin.value = settings.value?.skin ?? 'ember'
   settingsDraftDebugLog.value = settings.value?.debugLog ?? false
-  settingsDraftIntervalMs.value = settings.value?.intervalMs ?? 50
-  settingsDraftAutoAttach.value = settings.value?.autoAttach ?? true
-  settingsDraftForceVersion.value = settings.value?.forceVersion ?? ''
-  settingsDraftReadPluginLog.value = settings.value?.readPluginLog ?? true
-  settingsDraftPluginLogPath.value = settings.value?.pluginLogPath ?? ''
-  settingsDraftIgnoreUnitNames.value = settings.value?.ignoreUnitNames ?? ''
-  settingsDraftAllySlots.value = settings.value?.allySlots ?? ''
   settingsDraftModelEnabled.value = settings.value?.modelEnabled ?? true
   settingsDraftModelSelftest.value = settings.value?.modelSelftest ?? false
   settingsDraftModelPanelTest.value = settings.value?.modelPanelTest ?? false
@@ -143,7 +120,6 @@ function openSettings() {
   settingsDraftHookModel.value = settings.value?.hookModel ?? false
   settingsDraftEngineProbe.value = settings.value?.engineProbe ?? false
   settingsDraftModelCam.value = settings.value?.modelCam ?? settingsDraftModelCam.value
-  settingsDraftModelGlowSlot.value = settings.value?.modelGlowSlot ?? -1
   requestSettings()
 }
 
@@ -158,13 +134,6 @@ function applySettings() {
     settingsDraftSkin.value,
     {
       debugLog: settingsDraftDebugLog.value,
-      intervalMs: settingsDraftIntervalMs.value,
-      autoAttach: settingsDraftAutoAttach.value,
-      forceVersion: settingsDraftForceVersion.value,
-      readPluginLog: settingsDraftReadPluginLog.value,
-      pluginLogPath: settingsDraftPluginLogPath.value,
-      ignoreUnitNames: settingsDraftIgnoreUnitNames.value,
-      allySlots: settingsDraftAllySlots.value,
       modelEnabled: settingsDraftModelEnabled.value,
       modelSelftest: settingsDraftModelSelftest.value,
       modelPanelTest: settingsDraftModelPanelTest.value,
@@ -172,7 +141,6 @@ function applySettings() {
       hookModel: settingsDraftHookModel.value,
       engineProbe: settingsDraftEngineProbe.value,
       modelCam: settingsDraftModelCam.value,
-      modelGlowSlot: settingsDraftModelGlowSlot.value,
     },
   )
 }
@@ -493,40 +461,6 @@ function loadSettlementPage(request: {
         </label>
 
         <div class="settings-model">
-          <strong>连接与轮询</strong>
-          <label class="settings-field">
-            <span>轮询间隔（毫秒，10~5000）</span>
-            <input v-model.number="settingsDraftIntervalMs" type="number" min="10" max="5000" />
-          </label>
-          <label class="settings-field">
-            <span>强制版本号（留空自动识别，例如 1.27.0.52240）</span>
-            <input v-model="settingsDraftForceVersion" type="text" spellcheck="false" />
-          </label>
-          <label class="settings-field">
-            <span>插件日志路径（伤害来源补充）</span>
-            <input v-model="settingsDraftPluginLogPath" type="text" spellcheck="false" />
-          </label>
-          <label class="settings-field">
-            <span>忽略单位关键字（逗号分隔，留空不忽略）</span>
-            <input v-model="settingsDraftIgnoreUnitNames" type="text" spellcheck="false" />
-          </label>
-          <label class="settings-field">
-            <span>盟友玩家号（0 基，逗号分隔，例如 1,2）</span>
-            <input v-model="settingsDraftAllySlots" type="text" spellcheck="false" />
-          </label>
-          <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>启动自动连接</strong><small>auto_attach</small></span>
-            <input type="checkbox" v-model="settingsDraftAutoAttach" :disabled="settingsLoading || settingsSaving" />
-            <span class="settings-switch" aria-hidden="true"><i /></span>
-          </label>
-          <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>读插件日志</strong><small>read_plugin_log</small></span>
-            <input type="checkbox" v-model="settingsDraftReadPluginLog" :disabled="settingsLoading || settingsSaving" />
-            <span class="settings-switch" aria-hidden="true"><i /></span>
-          </label>
-        </div>
-
-        <div class="settings-model">
           <strong>阵亡总结头像</strong>
           <small>选择 2D 类型图标或 3D 模型；3D 直接读取内存中的模型相机，2D 不创建模型帧。</small>
           <div class="settings-avatar-row">
@@ -546,11 +480,6 @@ function loadSettlementPage(request: {
             <input v-model="settingsDraftModelCam" type="text" spellcheck="false"
                    :disabled="settingsLoading || settingsSaving || !settingsDraftModelEnabled"
                    placeholder="留空 = 内存模型相机" />
-          </label>
-          <label class="settings-field">
-            <span>光晕槽（-1 跟随玩家，0..23；仅 3D，保留项）</span>
-            <input v-model.number="settingsDraftModelGlowSlot" type="number" min="-1" max="23"
-                   :disabled="settingsLoading || settingsSaving || !settingsDraftModelEnabled" />
           </label>
         </div>
 

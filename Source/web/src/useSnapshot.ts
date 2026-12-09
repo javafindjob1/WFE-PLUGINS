@@ -254,13 +254,6 @@ export function useSnapshot() {
     skin: AppSkin,
     model: {
       debugLog: boolean
-      intervalMs: number
-      autoAttach: boolean
-      forceVersion: string
-      readPluginLog: boolean
-      pluginLogPath: string
-      ignoreUnitNames: string
-      allySlots: string
       modelEnabled: boolean
       modelSelftest: boolean
       modelPanelTest: boolean
@@ -268,7 +261,6 @@ export function useSnapshot() {
       hookModel: boolean
       engineProbe: boolean
       modelCam: string
-      modelGlowSlot: number
     },
   ) => {
     settingsSaving.value = true

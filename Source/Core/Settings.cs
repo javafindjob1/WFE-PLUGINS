@@ -254,7 +254,6 @@ public sealed class Settings
     public const string ModelApiA3Key = "model_api_a3";
     public const string ModelApiA4Key = "model_api_a4";
     public const string ModelTexIndexKey = "model_tex_index";
-    public const string ModelGlowSlotKey = "model_glow_slot";
     public const string DebugLogKey = "debug_log";
 
 
@@ -315,17 +314,9 @@ public sealed class Settings
 
     /// <summary>保存高级/调试配置（全部写 app_settings）。</summary>
     public static void SaveAdvancedSettings(
-        int intervalMs, bool autoAttach, string forceVersion, bool readPluginLog, string pluginLogPath,
-        string ignoreUnitNames, string allySlots, bool debugLog, bool modelEnabled, bool modelSelftest,
+        bool debugLog, bool modelEnabled, bool modelSelftest,
         bool panelTest, bool mapScan, bool hookModel, bool engineProbe)
     {
-        SaveAppSetting("interval_ms", Math.Clamp(intervalMs, 10, 5000).ToString(CultureInfo.InvariantCulture));
-        SaveAppSetting("auto_attach", autoAttach ? "1" : "0");
-        SaveAppSetting("force_version", forceVersion ?? "");
-        SaveAppSetting("read_plugin_log", readPluginLog ? "1" : "0");
-        SaveAppSetting("plugin_log_path", pluginLogPath ?? "");
-        SaveAppSetting("ignore_unit_names", ignoreUnitNames ?? "");
-        SaveAppSetting("ally_slots", allySlots ?? "");
         SaveAppSetting(DebugLogKey, debugLog ? "1" : "0");
         SaveAppSetting("model_enabled", modelEnabled ? "1" : "0");
         SaveAppSetting("model_selftest", modelSelftest ? "1" : "0");
@@ -336,9 +327,8 @@ public sealed class Settings
     }
 
 
-    /// <summary>保存模型帧调试项（相机一行 7 个数 + 接口/材质/光晕槽位）。</summary>
-    /// <summary>保存模型帧配置：相机串 + 光晕槽。</summary>
-    public static void SaveModelSettings(string cam, int glowSlot)
+    /// <summary>保存模型帧配置：相机串。</summary>
+    public static void SaveModelSettings(string cam)
     {
         string path = DdhEventDb.FixedPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -360,7 +350,6 @@ public sealed class Settings
                     throw new InvalidOperationException(err);
             }
             Put(ModelCamKey, NormalizeModelCam(cam));
-            Put(ModelGlowSlotKey, (glowSlot is >= -1 and < 24 ? glowSlot : -1).ToString(CultureInfo.InvariantCulture));
             if (!conn.Commit(out string commitError))
                 throw new InvalidOperationException(commitError);
         }

@@ -12,7 +12,6 @@ namespace War3DeathSettlement.Desktop;
 internal sealed class DesktopRuntime : IDisposable
 {
     private readonly Settings _settings = Settings.Load();
-    private bool _autoAttach = true;
     private bool _showInGameDeathSummary = Settings.LoadShowInGameDeathSummary();
     private string _uiLanguage = Settings.LoadUiLanguage();
     private string _uiSkin = Settings.LoadUiSkin();
@@ -22,12 +21,6 @@ internal sealed class DesktopRuntime : IDisposable
         DamageTypeNames.Override(_settings.AttackTypeLabels, _settings.DamageTypeLabels);
     }
 
-    public bool AutoAttach
-    {
-        get => _autoAttach;
-        set => _autoAttach = value;
-    }
-
     public bool ShowInGameDeathSummary => _showInGameDeathSummary;
     public string UiLanguage => _uiLanguage;
     public string UiSkin => _uiSkin;
@@ -35,15 +28,8 @@ internal sealed class DesktopRuntime : IDisposable
     // ---- 阵亡总结模型帧（与 ddh 原生模块共用 app_settings） ----
     private int _debugLog = Settings.LoadAppSettingInt(Settings.DebugLogKey, 0);
     private string _modelCam = Settings.LoadAppSettingText(Settings.ModelCamKey, "");
-    private int _modelGlowSlot = Settings.LoadAppSettingInt(Settings.ModelGlowSlotKey, -1);
 
     public bool DebugLog => _debugLog != 0;
-    public int IntervalMs => _settings.IntervalMs;
-    public string ForceVersion => _settings.ForceVersion;
-    public bool ReadPluginLog => _settings.ReadPluginLog;
-    public string PluginLogPath => _settings.PluginLogPath;
-    public string IgnoreUnitNames => _settings.IgnoreUnitNames;
-    public string AllySlots => _settings.AllySlots;
 
     private static bool FlagOf(string key, int fallback) => Settings.LoadAppSettingInt(key, fallback) != 0;
     public bool ModelEnabled => FlagOf("model_enabled", 1);
@@ -53,22 +39,13 @@ internal sealed class DesktopRuntime : IDisposable
     public bool HookModel => FlagOf("hook_model", 0);
     public bool EngineProbe => FlagOf("engine_probe", 0);
     public string ModelCam => _modelCam;
-    public int ModelGlowSlot => _modelGlowSlot;
 
     public void SaveAdvancedSettings(
-        int intervalMs, bool autoAttach, string forceVersion, bool readPluginLog, string pluginLogPath,
-        string ignoreUnitNames, string allySlots, bool debugLog, bool modelEnabled, bool modelSelftest,
+        bool debugLog, bool modelEnabled, bool modelSelftest,
         bool panelTest, bool mapScan, bool hookModel, bool engineProbe)
     {
-        Settings.SaveAdvancedSettings(intervalMs, autoAttach, forceVersion, readPluginLog, pluginLogPath,
-            ignoreUnitNames, allySlots, debugLog, modelEnabled, modelSelftest, panelTest, mapScan, hookModel, engineProbe);
-        _settings.IntervalMs = Math.Clamp(intervalMs, 10, 5000);
-        _settings.AutoAttach = autoAttach;
-        _settings.ForceVersion = forceVersion ?? "";
-        _settings.ReadPluginLog = readPluginLog;
-        _settings.PluginLogPath = pluginLogPath ?? "";
-        _settings.IgnoreUnitNames = ignoreUnitNames ?? "";
-        _settings.AllySlots = allySlots ?? "";
+        Settings.SaveAdvancedSettings(debugLog, modelEnabled, modelSelftest,
+            panelTest, mapScan, hookModel, engineProbe);
         _debugLog = debugLog ? 1 : 0;
     }
 
@@ -78,11 +55,10 @@ internal sealed class DesktopRuntime : IDisposable
         _debugLog = on ? 1 : 0;
     }
 
-    public void SaveModelSettings(string cam, int glowSlot)
+    public void SaveModelSettings(string cam)
     {
-        Settings.SaveModelSettings(cam, glowSlot);
+        Settings.SaveModelSettings(cam);
         _modelCam = Settings.NormalizeModelCam(cam);
-        _modelGlowSlot = glowSlot is >= -1 and < 24 ? glowSlot : -1;
     }
 
     public void SaveUiSettings(bool showInGameDeathSummary, string language, string skin)
@@ -148,7 +124,6 @@ internal sealed class DesktopRuntime : IDisposable
             BuildTime = BuildTime(),
             Connected = hasSession,
             Ready = hasSession,
-            AutoAttach = true,
             Pid = pid,
             SessionId = snapshot.SessionId,
             Status = hasSession

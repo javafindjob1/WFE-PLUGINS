@@ -129,7 +129,6 @@ export interface DesktopState {
   buildTime: string
   connected: boolean
   ready: boolean
-  autoAttach: boolean
   pid: number
   sessionId: string
   gameVersion: string
@@ -159,13 +158,6 @@ export type AppSkin = 'ember' | 'frost' | 'crimson' | 'jade'
 
 export interface AppSettings {
   debugLog: boolean
-  intervalMs: number
-  autoAttach: boolean
-  forceVersion: string
-  readPluginLog: boolean
-  pluginLogPath: string
-  ignoreUnitNames: string
-  allySlots: string
   modelEnabled: boolean
   modelSelftest: boolean
   modelPanelTest: boolean
@@ -173,7 +165,6 @@ export interface AppSettings {
   hookModel: boolean
   engineProbe: boolean
   modelCam: string
-  modelGlowSlot: number
   showInGameDeathSummary: boolean
   language: AppLanguage
   skin: AppSkin

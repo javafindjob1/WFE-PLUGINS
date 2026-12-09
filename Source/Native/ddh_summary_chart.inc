@@ -141,9 +141,7 @@ static float          g_ddhCamCfg[7]           = { 0 };
 
 
 /* ---- 模型帧配置：统一放 SQLite 的 app_settings 表（DLL 已在用同一个库），
-   相机与光晕都在表里，不再使用任何临时文件。
-   键： model_glow_slot (-1=跟随玩家号，0..23=强制光晕槽)
-        model_cam (相机一行 7 个数) */
+   键： model_cam (相机一行 7 个数) */
 static int DdhModelCfgInt(const char* key, int def)
 {
     if (!key || !key[0]) return def;
@@ -162,20 +160,10 @@ static int DdhModel2ReadCamAuto(void)
     if (last == 0 || now - last > 1000) { last = now; v = DdhModelCfgInt("model_cam_auto", 1); }
     return v ? 1 : 0;
 }
-static int DdhModel2ReadGlowSlot(void)
-{
-    static DWORD last = 0;
-    static int v = -1;
-    const DWORD now = GetTickCount();
-    if (last == 0 || now - last > 1000) { last = now; v = DdhModelCfgInt("model_glow_slot", -1); }
-    return (v >= 0 && v < 24) ? v : -1;
-}
 static int            g_ddhCamCfgValid         = 0;
 static uint32_t       g_ddhCamCfgCode          = 0;
 static uint32_t       g_ddhModel2ParamsCode  = 0;
 static uint32_t       g_ddhModel2Color       = 0xFFFFFFFFu;
-static uint32_t       g_ddhModel2GlowColor  = 0;
-static int            g_ddhGlowSlot           = -1;
 static int            g_ddhModel2NeedReshow   = 0;
 static volatile LONG  g_ddhSummaryInRender  = 0;   /* 渲染重入保护：引擎布局回调会同步回到渲染，递归会栈溢出 */
 static int            g_ddhModel2Visible      = 0;   /* 模型当前是否已显示（渲染只读它，不再碰帧） */
@@ -457,8 +445,6 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
     /* 队伍色：击杀者所属玩家槽位即 SetModel2 的 colorId，和游戏内单位颜色一致。 */
     /* 用伤害瞬间缓存的玩家槽位，避免渲染时读已回收的 CUnit*。 */
     const int ownerPid = (int)g_ddhSummaryChart.fatalOwnerPid;
-    const int glowSlot = DdhModel2ReadGlowSlot();
-    const int glowForced = (glowSlot >= 0) ? glowSlot : ((ownerPid >= 0 && ownerPid < 24) ? ownerPid : 0);
     const uint32_t ownerColor = (uint32_t)(ownerPid < 0 ? 0 : ownerPid);
     /* 关键：模型只“一次性”设置。类型变化时不再 SetModel（重复 SetModel 会写坏
        引擎内部状态：dump 显示堆被破坏、CRT 递归直到栈溢出）。
@@ -574,40 +560,6 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             LogLine("Summary3D[bg]: %s", bgTex);
     }
 
-    /* model_extras：底光贴图与 alpha 这类“锦上添花”的 JAPI 调用先隔离，便于定位崩溃。 */
-    if (g_ddhNatDzSetTexture && DdhFlagOn("model_extras", "ddh_model_extras.on", NULL))
-    {
-        /* 模型帧自带的绿底是“缺贴图”占位，用品红外的深色提示框底图覆盖（无金边）。
-           既没有绿底、也没有金边，模型直接浮在阵亡总结卡片上。 */
-        /* 底光用暴雪 teamglow：控制台肖像背后就是这张图，按玩家号换成 TeamGlowNN 即同色。 */
-        const int glowForce = DdhModel2ReadGlowSlot();
-        const int glow = (glowForce >= 0) ? glowForce : ((ownerPid >= 0 && ownerPid < 24) ? ownerPid : 0);
-        if (g_ddhModel2GlowColor != (uint32_t)(glow + 1))
-        {
-            char gtex[128] = { 0 };
-            sprintf_s(gtex, sizeof(gtex), "replaceabletextures/teamglow/teamglow%02d.blp", glow);
-            __try
-            {
-                ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)g_ddhNatDzSetTexture)(
-                    panel, DdhMakeJassString(gtex), 0);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) { }
-            g_ddhModel2GlowColor = (uint32_t)(glow + 1);
-            LogLine("Summary3D[glow]: %s", gtex);
-        }
-        /* 底图只是用来消掉缺贴图的绿底；真正想要“没有边框”就把宿主面板整体透明，
-           模型帧再单独设回不透明。 */
-        if (g_ddhNatDzSetAlpha)
-        {
-            __try
-            {
-                /* alpha 走整数 0-255；只保证模型帧不透明，宿主面板的 alpha 先不动。 */
-                ((void (__cdecl*)(int, int))(uintptr_t)g_ddhNatDzSetAlpha)(ctrl, 255);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) { }
-        }
-        }
-
     if (g_ddhSummaryModel2Code == 0)
     {
         char model[DDH_UNIT_ICON_CAP] = { 0 };
@@ -642,7 +594,6 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         g_ddhSummaryModel2Code = killerCode;
         g_ddhModel2NeedReshow = 1;   /* 相机应用后做一次隐/显，避免首帧空白 */
         g_ddhModel2Color = ownerColor;
-        g_ddhGlowSlot = glowSlot;
     }
 
     /* UI 宽屏补丁：模型帧按当前宽高比修正视口，和示例地图
@@ -2073,7 +2024,6 @@ static bool DdhSummaryChartShow(uint32_t victim)
     g_ddhSummaryModel2Code = 0;
     g_ddhModel2ParamsCode = 0;
     g_ddhModel2TexTheme = -1;
-    g_ddhModel2GlowColor = 0;
 
     if (!DdhSummaryInitUi()) return false;
     const DWORD timingInit = GetTickCount();
@@ -2185,7 +2135,6 @@ static void DdhSummaryChartHide(void)
     g_ddhSummaryModel2Code = 0;
     g_ddhModel2ParamsCode = 0;
     g_ddhModel2TexTheme = -1;
-    g_ddhModel2GlowColor = 0;
 
     if (!InterlockedExchange(&g_ddhSummaryShown, 0)) return;
     const uint32_t ui = DdhSummaryGetUi();
