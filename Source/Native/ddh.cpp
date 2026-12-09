@@ -44,6 +44,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdarg.h>
+#include <tlhelp32.h>
 #include "detours.h"
 
 #if defined(__has_include)
@@ -6686,79 +6687,400 @@ static DWORD WINAPI DdhStartupThread(LPVOID)
    linked directly into ddh.dll. This lets WFE finish enumerating additional
    libraries before the local event ring and game.dll patching begin. */
 
-static bool DdhWriteEmbeddedFile(int id, const char* path)
+/* ---- 虚拟 UI 文件：把 TOC/FDF/BLP 直接作为 Storm 内存文件提供给引擎 ----
+   地图把 fdf/toc 打包在 w3x 里，引擎从虚拟文件系统读取，不落盘。
+   插件无法往地图 MPQ 里加文件，这里用同思路 hook Storm.dll 的 SFile 接口：
+   引擎请求 ddh_ui_model.toc / .fdf / ddh_blank.blp 时，直接返回 DLL 的 RCDATA。
+   不往魔兽根目录或 ui 目录写任何物理文件。 */
+#define DDH_VFILE_MAGIC 0x56484444u   /* 'DDHV' */
+
+typedef struct DdhVirtualFile
 {
-    HRSRC res = FindResourceA(g_ddhSelfModule, MAKEINTRESOURCEA(id), RT_RCDATA);
-    if (!res) return false;
-    const DWORD size = SizeofResource(g_ddhSelfModule, res);
-    HGLOBAL handle = LoadResource(g_ddhSelfModule, res);
-    if (!handle || !size) return false;
-    const void* data = LockResource(handle);
-    if (!data) return false;
+    uint32_t magic;
+    struct DdhVirtualFile* next;
+    int      resId;
+    const unsigned char* data;
+    unsigned size;
+    unsigned pos;
+    char     name[96];
+} DdhVirtualFile;
 
-    HANDLE f = CreateFileA(path, GENERIC_READ,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f != INVALID_HANDLE_VALUE)
-    {
-        const DWORD existing = GetFileSize(f, NULL);
-        bool same = false;
-        if (existing == size)
-        {
-            void* buf = malloc(size);
-            DWORD got = 0;
-            same = buf && ReadFile(f, buf, size, &got, NULL) &&
-                   got == size && memcmp(buf, data, size) == 0;
-            free(buf);
-        }
-        CloseHandle(f);
-        if (same) return true;
-    }
+typedef struct DdhVirtualBuf
+{
+    struct DdhVirtualBuf* next;
+    void* ptr;
+} DdhVirtualBuf;
 
-    f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                    FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD wrote = 0;
-    const bool ok = WriteFile(f, data, size, &wrote, NULL) && wrote == size;
-    CloseHandle(f);
-    return ok;
+static CRITICAL_SECTION   g_ddhVFileCs;
+static DdhVirtualFile*    g_ddhVFiles = NULL;
+static DdhVirtualBuf*     g_ddhVBufs = NULL;
+static int                g_ddhVFileReady = 0;
+
+/* Storm.dll 1.27 的 SFile 静态成员（__stdcall）。 */
+typedef unsigned (__stdcall* fn_sfile_open)(const char*, void**);
+typedef unsigned (__stdcall* fn_sfile_read)(void*, void*, unsigned, unsigned*, void*, void*);
+typedef unsigned (__stdcall* fn_sfile_getsize)(void*, unsigned*);
+typedef unsigned (__stdcall* fn_sfile_setptr)(void*, long, long*, unsigned);
+typedef unsigned (__stdcall* fn_sfile_close)(void*);
+typedef unsigned (__stdcall* fn_sfile_loadfile)(const char*, void**, unsigned*, unsigned, void*);
+typedef unsigned (__stdcall* fn_sfile_load)(void*, const char*, void**, unsigned*, unsigned, unsigned, void*);
+typedef int      (__stdcall* fn_sfile_unload)(void*);
+typedef int      (__stdcall* fn_sfile_exists)(const char*);
+typedef int      (__stdcall* fn_sfile_actual)(void*, char*, unsigned);
+
+static fn_sfile_open     g_ddhSfOpen = NULL;
+static fn_sfile_read     g_ddhSfRead = NULL;
+static fn_sfile_getsize  g_ddhSfGetSize = NULL;
+static fn_sfile_setptr   g_ddhSfSetPtr = NULL;
+static fn_sfile_close    g_ddhSfClose = NULL;
+static fn_sfile_loadfile g_ddhSfLoadFile = NULL;
+static fn_sfile_load     g_ddhSfLoad = NULL;
+static fn_sfile_unload   g_ddhSfUnload = NULL;
+static fn_sfile_exists   g_ddhSfExists = NULL;
+static fn_sfile_actual   g_ddhSfActual = NULL;
+
+static const char* DdhVFileBaseName(const char* path)
+{
+    const char* base = path;
+    for (const char* p = path; *p; ++p)
+        if (*p == '\\' || *p == '/') base = p + 1;
+    return base;
 }
 
-/* 把内置的 UI 依赖解到 <game>\ui\，避免发布时单独部署 ui 文件。 */
-static void DdhExtractEmbeddedUi(void)
+static int DdhVFileResId(const char* path)
 {
-    if (!g_ddhSelfModule) return;
-    char exe[MAX_PATH] = { 0 };
-    const DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof(exe));
-    if (!n || n >= (DWORD)sizeof(exe)) return;
-    char* slash = strrchr(exe, '\\');
-    if (!slash) return;
-    slash[1] = 0;
-    char dir[MAX_PATH] = { 0 };
-    sprintf_s(dir, sizeof(dir), "%sui", exe);
-    CreateDirectoryA(dir, NULL);
-    char path[MAX_PATH] = { 0 };
-    sprintf_s(path, sizeof(path), "%s\\ddh_ui_model.toc", dir);
-    const bool toc = DdhWriteEmbeddedFile(101, path);
-    sprintf_s(path, sizeof(path), "%s\\ddh_ui_model.fdf", dir);
-    const bool fdf = DdhWriteEmbeddedFile(102, path);
-    sprintf_s(path, sizeof(path), "%s\\ddh_blank.blp", dir);
-    const bool blank = DdhWriteEmbeddedFile(103, path);
-    LogLine("UI 资源解包: dir=%s toc=%d fdf=%d blank=%d", dir, toc, fdf, blank);
+    if (!path || !path[0]) return 0;
+    const char* base = DdhVFileBaseName(path);
+    if (_stricmp(base, "ddh_ui_model.toc") == 0) return 101;
+    if (_stricmp(base, "ddh_ui_model.fdf") == 0) return 102;
+    if (_stricmp(base, "ddh_blank.blp") == 0) return 103;
+    return 0;
+}
 
-    /* 再往魔兽根目录放一份 toc/fdf，和示例地图把 fdf/toc 放在根目录的做法一致；
-       根目录的 toc 仍引用 UI\ddh_ui_model.fdf，实际加载 ui 目录那份。 */
-    sprintf_s(path, sizeof(path), "%sddh_ui_model.toc", exe);
-    const bool rootToc = DdhWriteEmbeddedFile(101, path);
-    sprintf_s(path, sizeof(path), "%sddh_ui_model.fdf", exe);
-    const bool rootFdf = DdhWriteEmbeddedFile(102, path);
-    LogLine("UI 资源解包(根目录): dir=%s toc=%d fdf=%d", exe, rootToc, rootFdf);
+static int DdhVFileResource(int id, const unsigned char** out, unsigned* size)
+{
+    if (out) *out = NULL;
+    if (size) *size = 0;
+    if (!g_ddhSelfModule || !id) return 0;
+    HRSRC res = FindResourceA(g_ddhSelfModule, MAKEINTRESOURCEA(id), RT_RCDATA);
+    if (!res) return 0;
+    const DWORD sz = SizeofResource(g_ddhSelfModule, res);
+    HGLOBAL handle = LoadResource(g_ddhSelfModule, res);
+    if (!handle || !sz) return 0;
+    const void* data = LockResource(handle);
+    if (!data) return 0;
+    if (out) *out = (const unsigned char*)data;
+    if (size) *size = (unsigned)sz;
+    return 1;
+}
+
+static DdhVirtualFile* DdhVFileLookup(void* handle)
+{
+    if (!handle || !g_ddhVFileReady) return NULL;
+    /* 快路径：Storm 句柄是堆对象，读首个 dword 判断是不是我们的内存文件，
+       普通文件读取不进入临界区，避免拖慢地图加载。 */
+    __try
+    {
+        if (*(const uint32_t*)handle != DDH_VFILE_MAGIC) return NULL;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
+
+    DdhVirtualFile* found = NULL;
+    EnterCriticalSection(&g_ddhVFileCs);
+    for (DdhVirtualFile* v = g_ddhVFiles; v; v = v->next)
+    {
+        if ((void*)v == handle) { found = v; break; }
+    }
+    LeaveCriticalSection(&g_ddhVFileCs);
+    return found;
+}
+
+static void DdhVFileRemove(DdhVirtualFile* target)
+{
+    EnterCriticalSection(&g_ddhVFileCs);
+    DdhVirtualFile** pp = &g_ddhVFiles;
+    while (*pp)
+    {
+        if (*pp == target) { *pp = target->next; break; }
+        pp = &(*pp)->next;
+    }
+    LeaveCriticalSection(&g_ddhVFileCs);
+}
+
+static int DdhVBufAdd(void* ptr)
+{
+    DdhVirtualBuf* b = (DdhVirtualBuf*)malloc(sizeof(*b));
+    if (!b) return 0;
+    b->ptr = ptr;
+    EnterCriticalSection(&g_ddhVFileCs);
+    b->next = g_ddhVBufs;
+    g_ddhVBufs = b;
+    LeaveCriticalSection(&g_ddhVFileCs);
+    return 1;
+}
+
+static int DdhVBufTake(void* ptr)
+{
+    int found = 0;
+    EnterCriticalSection(&g_ddhVFileCs);
+    DdhVirtualBuf** pp = &g_ddhVBufs;
+    while (*pp)
+    {
+        if ((*pp)->ptr == ptr)
+        {
+            DdhVirtualBuf* dead = *pp;
+            *pp = dead->next;
+            free(dead);
+            found = 1;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    LeaveCriticalSection(&g_ddhVFileCs);
+    return found;
+}
+
+static unsigned __stdcall DdhVFileOpen(const char* name, void** out)
+{
+    if (out) *out = NULL;
+    const int id = DdhVFileResId(name);
+    const unsigned char* data = NULL;
+    unsigned size = 0;
+    if (!id || !DdhVFileResource(id, &data, &size))
+        return g_ddhSfOpen ? g_ddhSfOpen(name, out) : 0;
+
+    DdhVirtualFile* v = (DdhVirtualFile*)malloc(sizeof(*v));
+    if (!v) return 0;
+    memset(v, 0, sizeof(*v));
+    v->magic = DDH_VFILE_MAGIC;
+    v->resId = id;
+    v->data = data;
+    v->size = size;
+    strncpy_s(v->name, sizeof(v->name), name, _TRUNCATE);
+    EnterCriticalSection(&g_ddhVFileCs);
+    v->next = g_ddhVFiles;
+    g_ddhVFiles = v;
+    LeaveCriticalSection(&g_ddhVFileCs);
+    if (out) *out = v;
+    return 1;
+}
+
+static unsigned __stdcall DdhVFileRead(void* file, void* buffer, unsigned toRead,
+                                       unsigned* readOut, void* overlapped, void* async)
+{
+    DdhVirtualFile* v = DdhVFileLookup(file);
+    if (!v)
+        return g_ddhSfRead ? g_ddhSfRead(file, buffer, toRead, readOut, overlapped, async) : 0;
+    unsigned n = 0;
+    if (buffer && toRead && v->pos < v->size)
+    {
+        n = v->size - v->pos;
+        if (n > toRead) n = toRead;
+        memcpy(buffer, v->data + v->pos, n);
+        v->pos += n;
+    }
+    if (readOut) *readOut = n;
+    return 1;
+}
+
+static unsigned __stdcall DdhVFileGetSize(void* file, unsigned* high)
+{
+    DdhVirtualFile* v = DdhVFileLookup(file);
+    if (!v)
+        return g_ddhSfGetSize ? g_ddhSfGetSize(file, high) : 0;
+    if (high) *high = 0;
+    return v->size;
+}
+
+static unsigned __stdcall DdhVFileSetPtr(void* file, long low, long* high, unsigned method)
+{
+    DdhVirtualFile* v = DdhVFileLookup(file);
+    if (!v)
+        return g_ddhSfSetPtr ? g_ddhSfSetPtr(file, low, high, method) : 0;
+    long long base = 0;
+    if (method == 1) base = (long long)v->pos;
+    else if (method == 2) base = (long long)v->size;
+    long long pos = base + (long)low;
+    if (pos < 0) pos = 0;
+    if (pos > v->size) pos = v->size;
+    v->pos = (unsigned)pos;
+    if (high) *high = (long)(pos >> 32);
+    return (unsigned)pos;
+}
+
+static unsigned __stdcall DdhVFileClose(void* file)
+{
+    DdhVirtualFile* v = DdhVFileLookup(file);
+    if (!v)
+        return g_ddhSfClose ? g_ddhSfClose(file) : 0;
+    DdhVFileRemove(v);
+    free(v);
+    return 1;
+}
+
+static unsigned __stdcall DdhVFileLoadFile(const char* name, void** buf, unsigned* size,
+                                           unsigned flags, void* overlapped)
+{
+    if (buf) *buf = NULL;
+    if (size) *size = 0;
+    const int id = DdhVFileResId(name);
+    const unsigned char* data = NULL;
+    unsigned n = 0;
+    if (!id || !DdhVFileResource(id, &data, &n))
+        return g_ddhSfLoadFile ? g_ddhSfLoadFile(name, buf, size, flags, overlapped) : 0;
+    void* copy = malloc(n ? n : 1);
+    if (!copy) return 0;
+    if (n) memcpy(copy, data, n);
+    if (!DdhVBufAdd(copy)) { free(copy); return 0; }
+    if (buf) *buf = copy;
+    if (size) *size = n;
+    return 1;
+}
+
+static unsigned __stdcall DdhVFileLoad(void* archive, const char* name, void** buf, unsigned* size,
+                                       unsigned flags, unsigned param6, void* overlapped)
+{
+    if (buf) *buf = NULL;
+    if (size) *size = 0;
+    const int id = DdhVFileResId(name);
+    const unsigned char* data = NULL;
+    unsigned n = 0;
+    if (!id || !DdhVFileResource(id, &data, &n))
+        return g_ddhSfLoad ? g_ddhSfLoad(archive, name, buf, size, flags, param6, overlapped) : 0;
+    void* copy = malloc(n ? n : 1);
+    if (!copy) return 0;
+    if (n) memcpy(copy, data, n);
+    if (!DdhVBufAdd(copy)) { free(copy); return 0; }
+    if (buf) *buf = copy;
+    if (size) *size = n;
+    return 1;
+}
+
+static int __stdcall DdhVFileUnload(void* ptr)
+{
+    if (ptr && DdhVBufTake(ptr))
+    {
+        free(ptr);
+        return 1;
+    }
+    return g_ddhSfUnload ? g_ddhSfUnload(ptr) : 0;
+}
+
+static int __stdcall DdhVFileExists(const char* name)
+{
+    if (DdhVFileResId(name)) return 1;
+    return g_ddhSfExists ? g_ddhSfExists(name) : 0;
+}
+
+static int __stdcall DdhVFileActualName(void* file, char* buffer, unsigned size)
+{
+    DdhVirtualFile* v = DdhVFileLookup(file);
+    if (!v)
+        return g_ddhSfActual ? g_ddhSfActual(file, buffer, size) : 0;
+    if (buffer && size)
+    {
+        strncpy_s(buffer, size, v->name, _TRUNCATE);
+    }
+    return 1;
+}
+
+static void DdhVFileUpdateAllThreads(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te;
+    memset(&te, 0, sizeof(te));
+    te.dwSize = sizeof(te);
+    const DWORD pid = GetCurrentProcessId();
+    if (Thread32First(snap, &te))
+    {
+        do
+        {
+            if (te.th32OwnerProcessID != pid) continue;
+            HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT,
+                                   FALSE, te.th32ThreadID);
+            if (th)
+            {
+                DetourUpdateThread(th);
+                CloseHandle(th);
+            }
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+}
+
+static void DdhInstallVirtualUi(void)
+{
+    static int installed = 0;
+    if (installed || !g_ddhSelfModule) return;
+    installed = 1;
+
+    HMODULE storm = GetModuleHandleA("Storm.dll");
+    if (!storm) storm = LoadLibraryA("Storm.dll");
+    if (!storm) { LogLine("VirtualUi: Storm.dll 未加载，虚拟 UI 文件不可用"); return; }
+
+    g_ddhSfOpen     = (fn_sfile_open)GetProcAddress(storm, "?Open@SFile@@SGKPBDPAPAV1@@Z");
+    g_ddhSfRead     = (fn_sfile_read)GetProcAddress(storm, "?Read@SFile@@SGKPAV1@PAXKPAKPAUSOVERLAPPED@@PAU_TASYNCPARAMBLOCK@@@Z");
+    g_ddhSfGetSize  = (fn_sfile_getsize)GetProcAddress(storm, "?GetFileSize@SFile@@SGKPAV1@@PAK@Z");
+    g_ddhSfSetPtr   = (fn_sfile_setptr)GetProcAddress(storm, "?SetFilePointer@SFile@@SGKPAV1@JPAJK@Z");
+    g_ddhSfClose    = (fn_sfile_close)GetProcAddress(storm, "?Close@SFile@@SGKPAV1@@Z");
+    g_ddhSfLoadFile = (fn_sfile_loadfile)GetProcAddress(storm, "?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z");
+    g_ddhSfLoad     = (fn_sfile_load)GetProcAddress(storm, "?Load@SFile@@SGKPAVSArchive@@PBDPAPAXPAKKKPAUSOVERLAPPED@@@Z");
+    g_ddhSfUnload   = (fn_sfile_unload)GetProcAddress(storm, "?Unload@SFile@@SGHPAX@Z");
+    g_ddhSfExists   = (fn_sfile_exists)GetProcAddress(storm, "?FileExists@SFile@@SGHPBD@Z");
+    g_ddhSfActual   = (fn_sfile_actual)GetProcAddress(storm, "?GetActualFileName@SFile@@SGHPAV1@PADK@Z");
+
+    InitializeCriticalSection(&g_ddhVFileCs);
+    g_ddhVFileReady = 1;
+
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    DdhVFileUpdateAllThreads();
+    if (g_ddhSfOpen)     DetourAttach((PVOID*)&g_ddhSfOpen, (PVOID)DdhVFileOpen);
+    if (g_ddhSfRead)     DetourAttach((PVOID*)&g_ddhSfRead, (PVOID)DdhVFileRead);
+    if (g_ddhSfGetSize)  DetourAttach((PVOID*)&g_ddhSfGetSize, (PVOID)DdhVFileGetSize);
+    if (g_ddhSfSetPtr)   DetourAttach((PVOID*)&g_ddhSfSetPtr, (PVOID)DdhVFileSetPtr);
+    if (g_ddhSfClose)    DetourAttach((PVOID*)&g_ddhSfClose, (PVOID)DdhVFileClose);
+    if (g_ddhSfLoadFile) DetourAttach((PVOID*)&g_ddhSfLoadFile, (PVOID)DdhVFileLoadFile);
+    if (g_ddhSfLoad)     DetourAttach((PVOID*)&g_ddhSfLoad, (PVOID)DdhVFileLoad);
+    if (g_ddhSfUnload)   DetourAttach((PVOID*)&g_ddhSfUnload, (PVOID)DdhVFileUnload);
+    if (g_ddhSfExists)   DetourAttach((PVOID*)&g_ddhSfExists, (PVOID)DdhVFileExists);
+    if (g_ddhSfActual)   DetourAttach((PVOID*)&g_ddhSfActual, (PVOID)DdhVFileActualName);
+    const LONG rc = DetourTransactionCommit();
+    LogLine("VirtualUi: hooks rc=%ld open=%d read=%d size=%d seek=%d close=%d loadfile=%d load=%d unload=%d exists=%d actual=%d",
+            rc, g_ddhSfOpen != NULL, g_ddhSfRead != NULL, g_ddhSfGetSize != NULL,
+            g_ddhSfSetPtr != NULL, g_ddhSfClose != NULL, g_ddhSfLoadFile != NULL,
+            g_ddhSfLoad != NULL, g_ddhSfUnload != NULL, g_ddhSfExists != NULL,
+            g_ddhSfActual != NULL);
+
+    /* 自检：通过已挂钩的导出读 TOC/打开 FDF，确认虚拟文件链路生效（不依赖死亡触发）。 */
+    {
+        fn_sfile_loadfile pLoad = (fn_sfile_loadfile)GetProcAddress(storm, "?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z");
+        fn_sfile_unload   pUnload = (fn_sfile_unload)GetProcAddress(storm, "?Unload@SFile@@SGHPAX@Z");
+        fn_sfile_open     pOpen = (fn_sfile_open)GetProcAddress(storm, "?Open@SFile@@SGKPBDPAPAV1@@Z");
+        fn_sfile_read     pRead = (fn_sfile_read)GetProcAddress(storm, "?Read@SFile@@SGKPAV1@PAXKPAKPAUSOVERLAPPED@@PAU_TASYNCPARAMBLOCK@@@Z");
+        fn_sfile_close    pClose = (fn_sfile_close)GetProcAddress(storm, "?Close@SFile@@SGKPAV1@@Z");
+
+        void* tocBuf = NULL;
+        unsigned tocSize = 0;
+        const unsigned loadRc = pLoad ? pLoad("ui\\ddh_ui_model.toc", &tocBuf, &tocSize, 0, NULL) : 0;
+        if (tocBuf && pUnload) pUnload(tocBuf);
+
+        void* fdfFile = NULL;
+        unsigned fdfRead = 0;
+        char head[8] = { 0 };
+        const unsigned openRc = pOpen ? pOpen("ui\\ddh_ui_model.fdf", &fdfFile) : 0;
+        if (fdfFile && pRead) pRead(fdfFile, head, 7, &fdfRead, NULL, NULL);
+        if (fdfFile && pClose) pClose(fdfFile);
+        LogLine("VirtualUi[selftest]: loadfile rc=%u size=%u | open rc=%u read=%u head=%.7s",
+                loadRc, tocSize, openRc, fdfRead, head);
+    }
 }
 
 static DWORD WINAPI DdhCoreAttachThread(LPVOID)
 {
     Sleep(3000);
-    DdhExtractEmbeddedUi();
+    DdhInstallVirtualUi();
     SetupShared();
     if (g_shm)
     {
