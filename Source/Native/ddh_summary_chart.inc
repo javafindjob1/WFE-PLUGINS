@@ -97,12 +97,12 @@ static uint32_t       g_ddhNatDzModelSize        = 0;
 static uint32_t       g_ddhModelPanel           = 0;
 static uint32_t       g_ddhModel2Ctrl          = 0;
 static int            g_ddhModel2TexTheme    = -1;
-/* 缩版放大：不改模型大小，按 2.5 倍把相机源点拉近目标点，保持取景中心不偏移。
+/* 缩版放大：不改模型大小，按 4.0 倍把相机源点拉近目标点，保持取景中心不偏移。
    基础相机在应用配置时记录；camZoomState 记录当前布局（-1 未应用，0 展开，1 缩版）。 */
 static float          g_ddhModel2BaseCamSrc[3] = { 0.0f, 0.0f, 0.0f };
 static float          g_ddhModel2BaseCamTgt[3] = { 0.0f, 0.0f, 0.0f };
 static int            g_ddhModel2CamZoomState  = -1;
-#define DDH_MODEL2_COLLAPSED_ZOOM 2.5f
+#define DDH_MODEL2_COLLAPSED_ZOOM 4.0f
 
 /* 相机配置也放 SQLite：键 model_cam，值是一行 7 个数
    "srcx srcy srcz tgtx tgty tgtz size"（和原来的 ddh_model_cam.txt 格式一致）。 */
@@ -753,7 +753,7 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                 csx, csy, csz, ctx2, cty2, ctz2, msz, hasCamCfg);
     }
 
-    /* 展开/缩版切换：只重设相机源点（缩版拉近 1/2.5），目标点不动。
+    /* 展开/缩版切换：只重设相机源点（缩版拉近 1/4.0），目标点不动。
        不改模型大小/位置/缩放，避免缩放绕模型原点导致画面偏移，也避免累加。 */
     if (g_ddhNatDzModelCamSrc && g_ddhModel2CamZoomState >= 0)
     {
