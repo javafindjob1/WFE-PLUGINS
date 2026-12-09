@@ -44,7 +44,6 @@
 #include <float.h>
 #include <math.h>
 #include <stdarg.h>
-#include <tlhelp32.h>
 #include "detours.h"
 
 #if defined(__has_include)
@@ -6984,36 +6983,12 @@ static int __stdcall DdhVFileActualName(void* file, char* buffer, unsigned size)
     return 1;
 }
 
-static void DdhVFileUpdateAllThreads(void)
-{
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    THREADENTRY32 te;
-    memset(&te, 0, sizeof(te));
-    te.dwSize = sizeof(te);
-    const DWORD pid = GetCurrentProcessId();
-    if (Thread32First(snap, &te))
-    {
-        do
-        {
-            if (te.th32OwnerProcessID != pid) continue;
-            HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT,
-                                   FALSE, te.th32ThreadID);
-            if (th)
-            {
-                DetourUpdateThread(th);
-                CloseHandle(th);
-            }
-        } while (Thread32Next(snap, &te));
-    }
-    CloseHandle(snap);
-}
-
 static void DdhInstallVirtualUi(void)
 {
     static int installed = 0;
     if (installed || !g_ddhSelfModule) return;
     installed = 1;
+    LogLine("VirtualUi: install start");
 
     HMODULE storm = GetModuleHandleA("Storm.dll");
     if (!storm) storm = LoadLibraryA("Storm.dll");
@@ -7021,7 +6996,7 @@ static void DdhInstallVirtualUi(void)
 
     g_ddhSfOpen     = (fn_sfile_open)GetProcAddress(storm, "?Open@SFile@@SGKPBDPAPAV1@@Z");
     g_ddhSfRead     = (fn_sfile_read)GetProcAddress(storm, "?Read@SFile@@SGKPAV1@PAXKPAKPAUSOVERLAPPED@@PAU_TASYNCPARAMBLOCK@@@Z");
-    g_ddhSfGetSize  = (fn_sfile_getsize)GetProcAddress(storm, "?GetFileSize@SFile@@SGKPAV1@@PAK@Z");
+    g_ddhSfGetSize  = (fn_sfile_getsize)GetProcAddress(storm, "?GetFileSize@SFile@@SGKPAV1@PAK@Z");
     g_ddhSfSetPtr   = (fn_sfile_setptr)GetProcAddress(storm, "?SetFilePointer@SFile@@SGKPAV1@JPAJK@Z");
     g_ddhSfClose    = (fn_sfile_close)GetProcAddress(storm, "?Close@SFile@@SGKPAV1@@Z");
     g_ddhSfLoadFile = (fn_sfile_loadfile)GetProcAddress(storm, "?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z");
@@ -7032,10 +7007,15 @@ static void DdhInstallVirtualUi(void)
 
     InitializeCriticalSection(&g_ddhVFileCs);
     g_ddhVFileReady = 1;
+    LogLine("VirtualUi: exports open=%d read=%d size=%d seek=%d close=%d loadfile=%d load=%d unload=%d exists=%d actual=%d",
+            g_ddhSfOpen != NULL, g_ddhSfRead != NULL, g_ddhSfGetSize != NULL,
+            g_ddhSfSetPtr != NULL, g_ddhSfClose != NULL, g_ddhSfLoadFile != NULL,
+            g_ddhSfLoad != NULL, g_ddhSfUnload != NULL, g_ddhSfExists != NULL,
+            g_ddhSfActual != NULL);
 
+    LogLine("VirtualUi: attaching hooks...");
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
-    DdhVFileUpdateAllThreads();
     if (g_ddhSfOpen)     DetourAttach((PVOID*)&g_ddhSfOpen, (PVOID)DdhVFileOpen);
     if (g_ddhSfRead)     DetourAttach((PVOID*)&g_ddhSfRead, (PVOID)DdhVFileRead);
     if (g_ddhSfGetSize)  DetourAttach((PVOID*)&g_ddhSfGetSize, (PVOID)DdhVFileGetSize);
@@ -7066,14 +7046,19 @@ static void DdhInstallVirtualUi(void)
         const unsigned loadRc = pLoad ? pLoad("ui\\ddh_ui_model.toc", &tocBuf, &tocSize, 0, NULL) : 0;
         if (tocBuf && pUnload) pUnload(tocBuf);
 
+        void* blpBuf = NULL;
+        unsigned blpSize = 0;
+        const unsigned blpRc = pLoad ? pLoad("ui\\ddh_blank.blp", &blpBuf, &blpSize, 0, NULL) : 0;
+        if (blpBuf && pUnload) pUnload(blpBuf);
+
         void* fdfFile = NULL;
         unsigned fdfRead = 0;
         char head[8] = { 0 };
         const unsigned openRc = pOpen ? pOpen("ui\\ddh_ui_model.fdf", &fdfFile) : 0;
         if (fdfFile && pRead) pRead(fdfFile, head, 7, &fdfRead, NULL, NULL);
         if (fdfFile && pClose) pClose(fdfFile);
-        LogLine("VirtualUi[selftest]: loadfile rc=%u size=%u | open rc=%u read=%u head=%.7s",
-                loadRc, tocSize, openRc, fdfRead, head);
+        LogLine("VirtualUi[selftest]: toc rc=%u size=%u | blp rc=%u size=%u | open rc=%u read=%u head=%.7s",
+                loadRc, tocSize, blpRc, blpSize, openRc, fdfRead, head);
     }
 }
 
