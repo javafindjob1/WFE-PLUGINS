@@ -315,6 +315,8 @@ static HANDLE         g_startupThread = NULL;
 static HANDLE         g_hookInstallThread = NULL;
 
 static void LogLine(const char* fmt, ...);
+/* 首条伤害预创建阵亡总结帧时再挂 Win32 文件钩子，避开读图高峰期。 */
+static void DdhInstallVirtualWin32Hooks(void);
 
 /* 统一的“调试开关”读取：优先 app_settings（key），其次环境变量，最后兼容旧的 %TEMP% 文件。
    带 8 项缓存，避免每帧重复开库。 */
@@ -6746,6 +6748,25 @@ static const char* DdhVFileBaseName(const char* path)
     return base;
 }
 
+/* 诊断：只记录名字里带 ddh 的请求，确认引擎到底用哪个接口取虚拟文件。 */
+static void DdhVFileTrace(const char* api, const char* name)
+{
+    if (!name || !name[0]) return;
+    const size_t len = strlen(name);
+    int hit = 0;
+    for (size_t i = 0; i + 2 < len; ++i)
+    {
+        const char c0 = (char)(name[i] | 0x20);
+        const char c1 = (char)(name[i + 1] | 0x20);
+        const char c2 = (char)(name[i + 2] | 0x20);
+        if (c0 == 'd' && c1 == 'd' && c2 == 'h') { hit = 1; break; }
+    }
+    if (!hit) return;
+    static volatile LONG logged = 0;
+    if (InterlockedIncrement(&logged) <= 40)
+        LogLine("VirtualUi[req]: %s %s", api, name);
+}
+
 static int DdhVFileResId(const char* path)
 {
     if (!path || !path[0]) return 0;
@@ -6841,6 +6862,7 @@ static int DdhVBufTake(void* ptr)
 
 static unsigned __stdcall DdhVFileOpen(const char* name, void** out)
 {
+    DdhVFileTrace("Open", name);
     if (out) *out = NULL;
     const int id = DdhVFileResId(name);
     const unsigned char* data = NULL;
@@ -6920,6 +6942,7 @@ static unsigned __stdcall DdhVFileClose(void* file)
 static unsigned __stdcall DdhVFileLoadFile(const char* name, void** buf, unsigned* size,
                                            unsigned flags, void* overlapped)
 {
+    DdhVFileTrace("LoadFile", name);
     if (buf) *buf = NULL;
     if (size) *size = 0;
     const int id = DdhVFileResId(name);
@@ -6939,6 +6962,7 @@ static unsigned __stdcall DdhVFileLoadFile(const char* name, void** buf, unsigne
 static unsigned __stdcall DdhVFileLoad(void* archive, const char* name, void** buf, unsigned* size,
                                        unsigned flags, unsigned param6, void* overlapped)
 {
+    DdhVFileTrace("Load", name);
     if (buf) *buf = NULL;
     if (size) *size = 0;
     const int id = DdhVFileResId(name);
@@ -6967,6 +6991,7 @@ static int __stdcall DdhVFileUnload(void* ptr)
 
 static int __stdcall DdhVFileExists(const char* name)
 {
+    DdhVFileTrace("FileExists", name);
     if (DdhVFileResId(name)) return 1;
     return g_ddhSfExists ? g_ddhSfExists(name) : 0;
 }
@@ -6981,6 +7006,225 @@ static int __stdcall DdhVFileActualName(void* file, char* buffer, unsigned size)
         strncpy_s(buffer, size, v->name, _TRUNCATE);
     }
     return 1;
+}
+
+/* ---- Win32 散文件接口虚拟化 ----
+   引擎的贴图加载会走“游戏目录散文件”这条路（kernel32 CreateFile/GetFileAttributes），
+   不经过 Storm；这里把同样三个文件映射成内存句柄，句柄值用 0xDD0F0000 段。 */
+#define DDH_WINFILE_MASK 0xFFFF0000u
+#define DDH_WINFILE_BASE 0xDD0F0000u
+
+typedef struct DdhWinFile
+{
+    struct DdhWinFile* next;
+    uint32_t handle;
+    int      resId;
+    const unsigned char* data;
+    unsigned size;
+    unsigned pos;
+} DdhWinFile;
+
+typedef HANDLE (WINAPI* fn_create_file_a)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+typedef HANDLE (WINAPI* fn_create_file_w)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+typedef DWORD  (WINAPI* fn_get_attrs_a)(LPCSTR);
+typedef DWORD  (WINAPI* fn_get_attrs_w)(LPCWSTR);
+typedef BOOL   (WINAPI* fn_read_file)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+typedef DWORD  (WINAPI* fn_get_file_size)(HANDLE, LPDWORD);
+typedef BOOL   (WINAPI* fn_get_file_size_ex)(HANDLE, PLARGE_INTEGER);
+typedef DWORD  (WINAPI* fn_set_file_ptr)(HANDLE, LONG, PLONG, DWORD);
+typedef BOOL   (WINAPI* fn_set_file_ptr_ex)(HANDLE, LARGE_INTEGER, PLARGE_INTEGER, DWORD);
+typedef BOOL   (WINAPI* fn_close_handle)(HANDLE);
+typedef DWORD  (WINAPI* fn_get_file_type)(HANDLE);
+
+static DdhWinFile* g_ddhWinFiles = NULL;
+static volatile LONG g_ddhWinSeq = 0;
+static fn_create_file_a    g_winCreateA = NULL;
+static fn_create_file_w    g_winCreateW = NULL;
+static fn_get_attrs_a      g_winAttrsA = NULL;
+static fn_get_attrs_w      g_winAttrsW = NULL;
+static fn_read_file        g_winReadFile = NULL;
+static fn_get_file_size    g_winGetFileSize = NULL;
+static fn_get_file_size_ex g_winGetFileSizeEx = NULL;
+static fn_set_file_ptr     g_winSetFilePtr = NULL;
+static fn_set_file_ptr_ex  g_winSetFilePtrEx = NULL;
+static fn_close_handle     g_winCloseHandle = NULL;
+static fn_get_file_type    g_winGetFileType = NULL;
+
+static DdhWinFile* DdhWinFind(uint32_t h)
+{
+    if (!g_ddhVFileReady || (h & DDH_WINFILE_MASK) != DDH_WINFILE_BASE) return NULL;
+    DdhWinFile* found = NULL;
+    EnterCriticalSection(&g_ddhVFileCs);
+    for (DdhWinFile* f = g_ddhWinFiles; f; f = f->next)
+    {
+        if (f->handle == h) { found = f; break; }
+    }
+    LeaveCriticalSection(&g_ddhVFileCs);
+    return found;
+}
+
+static HANDLE DdhWinOpenVirtual(int id, const char* shownName)
+{
+    const unsigned char* data = NULL;
+    unsigned size = 0;
+    if (!id || !DdhVFileResource(id, &data, &size)) return INVALID_HANDLE_VALUE;
+    DdhWinFile* f = (DdhWinFile*)malloc(sizeof(*f));
+    if (!f) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
+    uint32_t handle = DDH_WINFILE_BASE | (uint32_t)(InterlockedIncrement(&g_ddhWinSeq) & 0xFFFF);
+    if ((handle & 0xFFFF) == 0) handle |= 1;
+    f->handle = handle;
+    f->resId = id;
+    f->data = data;
+    f->size = size;
+    f->pos = 0;
+    EnterCriticalSection(&g_ddhVFileCs);
+    f->next = g_ddhWinFiles;
+    g_ddhWinFiles = f;
+    LeaveCriticalSection(&g_ddhVFileCs);
+    static volatile LONG logged = 0;
+    if (InterlockedIncrement(&logged) <= 20)
+        LogLine("VirtualUi[win]: %s h=0x%X size=%u", shownName, handle, size);
+    SetLastError(ERROR_SUCCESS);
+    return (HANDLE)(uintptr_t)handle;
+}
+
+static HANDLE WINAPI DdhWinCreateFileA(LPCSTR name, DWORD access, DWORD share,
+                                       LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tpl)
+{
+    const int id = DdhVFileResId(name);
+    if (id && !(access & (GENERIC_WRITE | GENERIC_ALL)) && disp == OPEN_EXISTING)
+        return DdhWinOpenVirtual(id, name);
+    return g_winCreateA ? g_winCreateA(name, access, share, sa, disp, flags, tpl) : INVALID_HANDLE_VALUE;
+}
+
+static HANDLE WINAPI DdhWinCreateFileW(LPCWSTR name, DWORD access, DWORD share,
+                                       LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tpl)
+{
+    int id = 0;
+    char ansi[MAX_PATH] = { 0 };
+    if (name && WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL) > 0)
+        id = DdhVFileResId(ansi);
+    if (id && !(access & (GENERIC_WRITE | GENERIC_ALL)) && disp == OPEN_EXISTING)
+        return DdhWinOpenVirtual(id, ansi);
+    return g_winCreateW ? g_winCreateW(name, access, share, sa, disp, flags, tpl) : INVALID_HANDLE_VALUE;
+}
+
+static DWORD WINAPI DdhWinGetAttrA(LPCSTR name)
+{
+    if (DdhVFileResId(name)) return FILE_ATTRIBUTE_NORMAL;
+    return g_winAttrsA ? g_winAttrsA(name) : INVALID_FILE_ATTRIBUTES;
+}
+
+static DWORD WINAPI DdhWinGetAttrW(LPCWSTR name)
+{
+    char ansi[MAX_PATH] = { 0 };
+    if (name && WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL) > 0 &&
+        DdhVFileResId(ansi))
+        return FILE_ATTRIBUTE_NORMAL;
+    return g_winAttrsW ? g_winAttrsW(name) : INVALID_FILE_ATTRIBUTES;
+}
+
+static BOOL WINAPI DdhWinReadFile(HANDLE h, LPVOID buffer, DWORD toRead,
+                                  LPDWORD readOut, LPOVERLAPPED overlapped)
+{
+    DdhWinFile* f = DdhWinFind((uint32_t)(uintptr_t)h);
+    if (!f) return g_winReadFile ? g_winReadFile(h, buffer, toRead, readOut, overlapped) : FALSE;
+    unsigned n = 0;
+    if (buffer && toRead && f->pos < f->size)
+    {
+        n = f->size - f->pos;
+        if (n > toRead) n = toRead;
+        memcpy(buffer, f->data + f->pos, n);
+        f->pos += n;
+    }
+    if (readOut) *readOut = n;
+    if (overlapped) { overlapped->Internal = 0; overlapped->InternalHigh = n; }
+    return TRUE;
+}
+
+static DWORD WINAPI DdhWinGetFileSize(HANDLE h, LPDWORD high)
+{
+    DdhWinFile* f = DdhWinFind((uint32_t)(uintptr_t)h);
+    if (!f) return g_winGetFileSize ? g_winGetFileSize(h, high) : INVALID_FILE_SIZE;
+    if (high) *high = 0;
+    return f->size;
+}
+
+static BOOL WINAPI DdhWinGetFileSizeEx(HANDLE h, PLARGE_INTEGER out)
+{
+    DdhWinFile* f = DdhWinFind((uint32_t)(uintptr_t)h);
+    if (!f) return g_winGetFileSizeEx ? g_winGetFileSizeEx(h, out) : FALSE;
+    if (out) out->QuadPart = (LONGLONG)f->size;
+    return TRUE;
+}
+
+static DWORD WINAPI DdhWinSetFilePointer(HANDLE h, LONG low, PLONG high, DWORD method)
+{
+    DdhWinFile* f = DdhWinFind((uint32_t)(uintptr_t)h);
+    if (!f) return g_winSetFilePtr ? g_winSetFilePtr(h, low, high, method) : INVALID_SET_FILE_POINTER;
+    long long base = 0;
+    if (method == FILE_CURRENT) base = (long long)f->pos;
+    else if (method == FILE_END) base = (long long)f->size;
+    long long pos = base + (long long)low;
+    if (pos < 0) pos = 0;
+    if (pos > (long long)f->size) pos = (long long)f->size;
+    f->pos = (unsigned)pos;
+    if (high) *high = (LONG)(pos >> 32);
+    return (DWORD)pos;
+}
+
+static BOOL WINAPI DdhWinSetFilePointerEx(HANDLE h, LARGE_INTEGER move, PLARGE_INTEGER newPos, DWORD method)
+{
+    DdhWinFile* f = DdhWinFind((uint32_t)(uintptr_t)h);
+    if (!f) return g_winSetFilePtrEx ? g_winSetFilePtrEx(h, move, newPos, method) : FALSE;
+    long long base = 0;
+    if (method == FILE_CURRENT) base = (long long)f->pos;
+    else if (method == FILE_END) base = (long long)f->size;
+    long long pos = base + move.QuadPart;
+    if (pos < 0) pos = 0;
+    if (pos > (long long)f->size) pos = (long long)f->size;
+    f->pos = (unsigned)pos;
+    if (newPos) newPos->QuadPart = pos;
+    return TRUE;
+}
+
+static BOOL WINAPI DdhWinCloseHandle(HANDLE h)
+{
+    DdhWinFile* f = DdhWinFind((uint32_t)(uintptr_t)h);
+    if (!f) return g_winCloseHandle ? g_winCloseHandle(h) : FALSE;
+    EnterCriticalSection(&g_ddhVFileCs);
+    DdhWinFile** pp = &g_ddhWinFiles;
+    while (*pp)
+    {
+        if (*pp == f) { *pp = f->next; break; }
+        pp = &(*pp)->next;
+    }
+    LeaveCriticalSection(&g_ddhVFileCs);
+    free(f);
+    return TRUE;
+}
+
+static DWORD WINAPI DdhWinGetFileType(HANDLE h)
+{
+    if (DdhWinFind((uint32_t)(uintptr_t)h)) return FILE_TYPE_DISK;
+    return g_winGetFileType ? g_winGetFileType(h) : FILE_TYPE_UNKNOWN;
+}
+
+static void DdhInstallVirtualWin32(void)
+{
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (!k32) return;
+    g_winCreateA    = (fn_create_file_a)GetProcAddress(k32, "CreateFileA");
+    g_winCreateW    = (fn_create_file_w)GetProcAddress(k32, "CreateFileW");
+    g_winAttrsA     = (fn_get_attrs_a)GetProcAddress(k32, "GetFileAttributesA");
+    g_winAttrsW     = (fn_get_attrs_w)GetProcAddress(k32, "GetFileAttributesW");
+    g_winReadFile   = (fn_read_file)GetProcAddress(k32, "ReadFile");
+    g_winGetFileSize= (fn_get_file_size)GetProcAddress(k32, "GetFileSize");
+    g_winGetFileSizeEx=(fn_get_file_size_ex)GetProcAddress(k32, "GetFileSizeEx");
+    g_winSetFilePtr = (fn_set_file_ptr)GetProcAddress(k32, "SetFilePointer");
+    g_winSetFilePtrEx=(fn_set_file_ptr_ex)GetProcAddress(k32, "SetFilePointerEx");
+    g_winCloseHandle= (fn_close_handle)GetProcAddress(k32, "CloseHandle");
+    g_winGetFileType= (fn_get_file_type)GetProcAddress(k32, "GetFileType");
 }
 
 static void DdhInstallVirtualUi(void)
@@ -7026,6 +7270,7 @@ static void DdhInstallVirtualUi(void)
     if (g_ddhSfUnload)   DetourAttach((PVOID*)&g_ddhSfUnload, (PVOID)DdhVFileUnload);
     if (g_ddhSfExists)   DetourAttach((PVOID*)&g_ddhSfExists, (PVOID)DdhVFileExists);
     if (g_ddhSfActual)   DetourAttach((PVOID*)&g_ddhSfActual, (PVOID)DdhVFileActualName);
+
     const LONG rc = DetourTransactionCommit();
     LogLine("VirtualUi: hooks rc=%ld open=%d read=%d size=%d seek=%d close=%d loadfile=%d load=%d unload=%d exists=%d actual=%d",
             rc, g_ddhSfOpen != NULL, g_ddhSfRead != NULL, g_ddhSfGetSize != NULL,
@@ -7060,6 +7305,34 @@ static void DdhInstallVirtualUi(void)
         LogLine("VirtualUi[selftest]: toc rc=%u size=%u | blp rc=%u size=%u | open rc=%u read=%u head=%.7s",
                 loadRc, tocSize, blpRc, blpSize, openRc, fdfRead, head);
     }
+}
+
+static void DdhInstallVirtualWin32Hooks(void)
+{
+    static int installed = 0;
+    if (installed) return;
+    installed = 1;
+    DdhInstallVirtualWin32();
+    LogLine("VirtualUi[win]: install create=%d attrs=%d read=%d size=%d seek=%d close=%d type=%d",
+            g_winCreateA != NULL, g_winAttrsA != NULL, g_winReadFile != NULL,
+            g_winGetFileSize != NULL, g_winSetFilePtr != NULL, g_winCloseHandle != NULL,
+            g_winGetFileType != NULL);
+
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    if (g_winCreateA)       DetourAttach((PVOID*)&g_winCreateA, (PVOID)DdhWinCreateFileA);
+    if (g_winCreateW)       DetourAttach((PVOID*)&g_winCreateW, (PVOID)DdhWinCreateFileW);
+    if (g_winAttrsA)        DetourAttach((PVOID*)&g_winAttrsA, (PVOID)DdhWinGetAttrA);
+    if (g_winAttrsW)        DetourAttach((PVOID*)&g_winAttrsW, (PVOID)DdhWinGetAttrW);
+    if (g_winReadFile)      DetourAttach((PVOID*)&g_winReadFile, (PVOID)DdhWinReadFile);
+    if (g_winGetFileSize)   DetourAttach((PVOID*)&g_winGetFileSize, (PVOID)DdhWinGetFileSize);
+    if (g_winGetFileSizeEx) DetourAttach((PVOID*)&g_winGetFileSizeEx, (PVOID)DdhWinGetFileSizeEx);
+    if (g_winSetFilePtr)    DetourAttach((PVOID*)&g_winSetFilePtr, (PVOID)DdhWinSetFilePointer);
+    if (g_winSetFilePtrEx)  DetourAttach((PVOID*)&g_winSetFilePtrEx, (PVOID)DdhWinSetFilePointerEx);
+    if (g_winCloseHandle)   DetourAttach((PVOID*)&g_winCloseHandle, (PVOID)DdhWinCloseHandle);
+    if (g_winGetFileType)   DetourAttach((PVOID*)&g_winGetFileType, (PVOID)DdhWinGetFileType);
+    const LONG rc = DetourTransactionCommit();
+    LogLine("VirtualUi[win]: hooks rc=%ld", rc);
 }
 
 static DWORD WINAPI DdhCoreAttachThread(LPVOID)

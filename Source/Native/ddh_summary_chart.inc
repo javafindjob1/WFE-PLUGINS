@@ -835,6 +835,19 @@ static void DdhM2PanelVariant(const char* tag, const char* name, const char* mod
     LogLine("M2TEST[%s]: panel=0x%X", tag, panel);
     if (!panel) return;
 
+    /* 触发一次 JAPI 贴图加载，验证虚拟 BLP 在引擎贴图链路上是否可读。 */
+    if (g_ddhNatDzSetTexture)
+    {
+        DWORD texEx = 0;
+        __try
+        {
+            ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)g_ddhNatDzSetTexture)(
+                panel, DdhMakeJassString("ui\\ddh_blank.blp"), 0);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { texEx = GetExceptionCode(); }
+        LogLine("M2TEST[%s]: setTex exc=%08X", tag, (unsigned)texEx);
+    }
+
     DWORD e = 0;
     const float zero = 0.0f;
     const float size = 0.28f;
@@ -950,6 +963,20 @@ static void DdhModel2PanelSelfTest(void)
     if (InterlockedCompareExchange(&g_ddhM2TestDone, 1, 0) != 0) return;
 
     DdhModel2Init();
+
+    /* 定时器可能在读图阶段就触发，此时还没有游戏 UI；保留待测状态并稍后重试。 */
+    if (!g_ddhNatDzGetGameUI) return;
+    int testUi = 0;
+    __try { testUi = ((int (__cdecl*)(void))(uintptr_t)g_ddhNatDzGetGameUI)(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { testUi = 0; }
+    if (!testUi)
+    {
+        InterlockedExchange(&g_ddhM2TestDone, 0);
+        if (g_gameWnd) SetTimer(g_gameWnd, DDH_MODEL2_TEST_TIMER, 2000u, NULL);
+        return;
+    }
+    /* 自检在游戏线程、地图已进入时运行，这里挂 Win32 文件钩子用于验证贴图链路。 */
+    DdhInstallVirtualWin32Hooks();
     g_ddhNatDzAddModel    = FindNativeFunc("DzFrameAddModel");
     g_ddhNatDzModelCamSrc = FindNativeFunc("DzFrameSetModelCameraSource");
     g_ddhNatDzModelCamTgt = FindNativeFunc("DzFrameSetModelCameraTarget");
@@ -963,6 +990,41 @@ static void DdhModel2PanelSelfTest(void)
             g_ddhNatDzModelPos, g_ddhNatDzModelSize, g_ddhNatDzSetModelOld);
 
     if (!g_ddhNatDzCreateFrameByTag || !g_ddhNatDzGetGameUI) return;
+
+    /* 用真实阵亡总结模板建 BACKDROP 并设置透明贴图，验证 FDF+BLP 虚拟文件链路。 */
+    DdhModel2LoadToc();
+    {
+        int p = 0;
+        DWORD ex = 0;
+        __try
+        {
+            const uint32_t sType = DdhMakeJassString("BACKDROP");
+            const uint32_t sName = DdhMakeJassString("ddhM2Backdrop");
+            const uint32_t sTpl  = DdhMakeJassString("DDHKillerModel");
+            p = ((int (__cdecl*)(uint32_t, uint32_t, int, uint32_t, int))
+                 (uintptr_t)g_ddhNatDzCreateFrameByTag)(sType, sName, testUi, sTpl, 0);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { ex = GetExceptionCode(); }
+        LogLine("M2TEST[BACKDROP]: panel=0x%X exc=%08X", p, (unsigned)ex);
+        if (p)
+        {
+            const float zero = 0.0f;
+            const float sz = 0.12f;
+            __try
+            {
+                ((void (__cdecl*)(int, int, int, int, const float*, const float*))
+                 (uintptr_t)g_ddhNatDzSetPoint)(p, 4, testUi, 4, &zero, &zero);
+                ((void (__cdecl*)(int, const float*, const float*))
+                 (uintptr_t)g_ddhNatDzSetSize)(p, &sz, &sz);
+                if (g_ddhNatDzSetTexture)
+                    ((void (__cdecl*)(int, uint32_t, int))(uintptr_t)g_ddhNatDzSetTexture)(
+                        p, DdhMakeJassString("ui\\ddh_blank.blp"), 0);
+                ((void (__cdecl*)(uint32_t, uint32_t))(uintptr_t)g_ddhNatDzFrameShow)((uint32_t)p, 1u);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { ex = GetExceptionCode(); }
+            LogLine("M2TEST[BACKDROP]: tex/show exc=%08X", (unsigned)ex);
+        }
+    }
 
     DdhM2PanelVariant("FRAME", "ddhM2PanelA", "units\\human\\HeroPaladin\\HeroPaladin.mdx", 0);
     DdhM2PanelVariant("MODEL", "ddhM2PanelB", "units\\human\\HeroPaladin\\HeroPaladin.mdx", 0);
@@ -1964,6 +2026,8 @@ static void DdhSummaryPrewarm(void)
 {
     if (InterlockedCompareExchange(&g_ddhSummaryPrewarmed, 1, 0) != 0) return;
     if (!DdhSummaryDisplayEnabled()) return;
+    /* 游戏线程、非读图高峰：此时再挂 Win32 散文件钩子，保证贴图虚拟文件生效。 */
+    DdhInstallVirtualWin32Hooks();
     __try
     {
         if (!DdhSummaryInitUi()) return;
@@ -1995,6 +2059,9 @@ static bool DdhSummaryChartShow(uint32_t victim)
     if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0) &&
         g_ddhSummaryChart.valid && g_ddhSummaryChart.victim == victim)
         return true;
+
+    /* 保障：首次显示前一定已挂好散文件钩子（正常路径在首次伤害预创建时已挂）。 */
+    DdhInstallVirtualWin32Hooks();
 
     const DWORD timingStart = GetTickCount();
 
