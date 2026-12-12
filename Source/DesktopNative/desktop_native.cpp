@@ -118,6 +118,8 @@ HWND g_title = nullptr;
 HWND g_status = nullptr;
 HWND g_meta = nullptr;
 HWND g_search = nullptr;
+HWND g_searchHost = nullptr;
+bool g_searchFocused = false;
 HWND g_refresh = nullptr;
 HWND g_history = nullptr;
 HWND g_live = nullptr;
@@ -1160,6 +1162,90 @@ void CreateListColumns() {
     AddColumn(g_lists[2], 12, L"地址", 100);
 }
 
+LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR);
+
+// Win11-style search field: rounded light surface, magnifier glyph and an
+// accent underline while focused. The real EDIT is a borderless child.
+LRESULT CALLBACK SearchHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_SIZE: {
+        if (g_search) {
+            int width = LOWORD(lp);
+            int height = HIWORD(lp);
+            MoveWindow(g_search, S(30), S(5), std::max(10, width - S(38)),
+                std::max(10, height - S(10)), TRUE);
+        }
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps = {};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect(dc, &rc, g_brBg);
+
+        int radius = S(8);
+        HBRUSH fill = CreateSolidBrush(C_EDIT);
+        HPEN border = CreatePen(PS_SOLID, 1, RGB(214, 214, 214));
+        HGDIOBJ oldBrush = SelectObject(dc, fill);
+        HGDIOBJ oldPen = SelectObject(dc, border);
+        RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(fill);
+        DeleteObject(border);
+
+        if (g_searchFocused) {
+            HPEN accent = CreatePen(PS_SOLID, std::max(1, S(2)), RGB(0, 103, 192));
+            HGDIOBJ oldAccent = SelectObject(dc, accent);
+            MoveToEx(dc, rc.left + radius / 2, rc.bottom - S(2), nullptr);
+            LineTo(dc, rc.right - radius / 2, rc.bottom - S(2));
+            SelectObject(dc, oldAccent);
+            DeleteObject(accent);
+        }
+
+        int cx = rc.left + S(15);
+        int cy = (rc.top + rc.bottom) / 2;
+        int r = S(5);
+        HPEN icon = CreatePen(PS_SOLID, std::max(1, S(1)), RGB(96, 96, 96));
+        HGDIOBJ oldIconPen = SelectObject(dc, icon);
+        HGDIOBJ oldIconBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Ellipse(dc, cx - r, cy - r + S(1), cx + r, cy + r + S(1));
+        MoveToEx(dc, cx + r - S(1), cy + r, nullptr);
+        LineTo(dc, cx + r + S(3), cy + r + S(4));
+        SelectObject(dc, oldIconBrush);
+        SelectObject(dc, oldIconPen);
+        DeleteObject(icon);
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)wp;
+        SetTextColor(dc, C_TEXT);
+        SetBkColor(dc, C_EDIT);
+        return (LRESULT)g_brEdit;
+    }
+    case WM_COMMAND:
+        if (HIWORD(wp) == EN_SETFOCUS) {
+            g_searchFocused = true;
+            InvalidateRect(hwnd, nullptr, TRUE);
+        } else if (HIWORD(wp) == EN_KILLFOCUS) {
+            g_searchFocused = false;
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (g_search) SetFocus(g_search);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 void CreateControls(HWND parent) {
     g_title = CreateLabel(parent, L"魔兽死亡结算");
     g_brandSub = CreateLabel(parent, L"WAR3 DEATH SETTLEMENT · v2.3.0");
@@ -1169,10 +1255,21 @@ void CreateControls(HWND parent) {
     ShowWindow(g_meta, SW_HIDE);
     g_appIcon = LoadIconW(g_instance, MAKEINTRESOURCEW(1));
 
+    WNDCLASSEXW searchClass = {};
+    searchClass.cbSize = sizeof(searchClass);
+    searchClass.lpfnWndProc = SearchHostProc;
+    searchClass.hInstance = g_instance;
+    searchClass.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
+    searchClass.lpszClassName = L"DDHSearchHost";
+    RegisterClassExW(&searchClass);
+
+    g_searchHost = CreateWindowExW(0, L"DDHSearchHost", L"",
+        WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
     g_search = CreateWindowExW(0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
-        0, 0, 0, 0, parent, (HMENU)(INT_PTR)ID_SEARCH, g_instance, nullptr);
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+        0, 0, 0, 0, g_searchHost, (HMENU)(INT_PTR)ID_SEARCH, g_instance, nullptr);
     SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"搜索单位 / 类型码 / 地址，回车应用");
+    SetWindowSubclass(g_search, SearchProc, 0, 0);
 
     g_refresh = CreateOwnerButton(parent, ID_REFRESH, L"刷新");
     g_history = CreateWindowExW(0, L"COMBOBOX", L"",
@@ -1238,6 +1335,7 @@ void CreateControls(HWND parent) {
 
     WNDCLASSEXW drawerClass = {};
     drawerClass.cbSize = sizeof(drawerClass);
+    drawerClass.style = CS_DROPSHADOW;
     drawerClass.lpfnWndProc = HistoryDrawerProc;
     drawerClass.hInstance = g_instance;
     drawerClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -1245,7 +1343,7 @@ void CreateControls(HWND parent) {
     drawerClass.lpszClassName = L"DDHHistoryDrawer";
     RegisterClassExW(&drawerClass);
     g_histDrawer = CreateWindowExW(WS_EX_TOOLWINDOW, L"DDHHistoryDrawer", L"",
-        WS_POPUP | WS_BORDER, 0, 0, S(400), S(400),
+        WS_POPUP, 0, 0, S(400), S(400),
         parent, nullptr, g_instance, nullptr);
     ShowWindow(g_histDrawer, SW_HIDE);
 
@@ -1286,7 +1384,7 @@ void Layout() {
     MoveWindow(g_topSettings, width - S(196), tabY, S(56), tabH, TRUE);
     MoveWindow(g_topLog, width - S(256), tabY, S(56), tabH, TRUE);
     MoveWindow(g_topHistory, width - S(316), tabY, S(56), tabH, TRUE);
-    MoveWindow(g_search, width - S(636), tabY, S(310), tabH, TRUE);
+    MoveWindow(g_searchHost, width - S(636), tabY, S(310), tabH, TRUE);
 
     int breakdownH = g_tab == 0 ? S(210) : 0;
     int breakdownY = bottom - breakdownH;
@@ -2242,7 +2340,9 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     static HWND title = nullptr;
     static HWND closeButton = nullptr;
     switch (msg) {
-    case WM_CREATE:
+    case WM_CREATE: {
+        int corner = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
         title = CreateWindowExW(0, L"STATIC", L"历史会话",
             WS_CHILD | WS_VISIBLE | SS_LEFT,
             0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
@@ -2262,11 +2362,14 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(title, WM_SETFONT, (WPARAM)g_fontTitle, TRUE);
         SendMessageW(closeButton, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
         return 0;
+    }
     case WM_SIZE: {
         int width = LOWORD(lp);
         int height = HIWORD(lp);
-        MoveWindow(title, S(14), S(12), width - S(70), S(30), TRUE);
-        MoveWindow(closeButton, width - S(44), S(10), S(32), S(28), TRUE);
+        HRGN region = CreateRoundRectRgn(0, 0, width + 1, height + 1, S(16), S(16));
+        SetWindowRgn(hwnd, region, TRUE);
+        MoveWindow(title, S(16), S(12), width - S(72), S(30), TRUE);
+        MoveWindow(closeButton, width - S(46), S(10), S(32), S(28), TRUE);
         MoveWindow(g_histList, S(10), S(50), width - S(20), height - S(60), TRUE);
         return 0;
     }
@@ -2276,11 +2379,12 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         RECT rc;
         GetClientRect(hwnd, &rc);
         FillRect(dc, &rc, g_brPanel);
-        HPEN pen = CreatePen(PS_SOLID, 1, C_GOLD);
-        HGDIOBJ old = SelectObject(dc, pen);
-        MoveToEx(dc, 0, 0, nullptr);
-        LineTo(dc, 0, rc.bottom);
-        SelectObject(dc, old);
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(224, 224, 224));
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, rc.left, rc.top, rc.right - 1, rc.bottom - 1, S(16), S(16));
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
         DeleteObject(pen);
         EndPaint(hwnd, &ps);
         return 0;
@@ -2288,7 +2392,7 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)wp;
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, C_GOLD);
+        SetTextColor(dc, C_TEXT);
         return (LRESULT)g_brPanel;
     }
     case WM_DRAWITEM:
