@@ -2238,6 +2238,18 @@ void RefreshAll(HWND hwnd) {
     (void)hwnd;
 }
 
+// Auto refresh only while the active list is still at its first row and the
+// paged tabs are on page 1; otherwise the user's scroll/page position wins.
+bool CanAutoRefresh() {
+    if (g_tab == 0 && g_settlePage > 0) return false;
+    if (g_tab == 1 && g_eventPage > 0) return false;
+    HWND list = (g_tab >= 0 && g_tab < 3) ? g_lists[g_tab] : nullptr;
+    if (list && ListView_GetItemCount(list) > 0) {
+        if (ListView_GetTopIndex(list) > 0) return false;
+    }
+    return true;
+}
+
 void ShowDetail(HWND owner, long long seq);
 
 LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
@@ -3190,7 +3202,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_settingsDrawer && IsWindowVisible(g_settingsDrawer)) PositionSettingsDrawer();
         return 0;
     case WM_TIMER:
-        if (wp == TIMER_REFRESH && g_session.empty()) RefreshAll(hwnd);
+        if (wp == TIMER_REFRESH && g_session.empty() && CanAutoRefresh()) {
+            RefreshAll(hwnd);
+        }
         return 0;
     case WM_COMMAND: {
         int id = LOWORD(wp);
