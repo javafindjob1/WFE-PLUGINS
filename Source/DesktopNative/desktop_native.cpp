@@ -1954,7 +1954,22 @@ void Layout() {
     MoveWindow(g_topSettings, width - S(244), tabY, S(100), tabH, TRUE);
     MoveWindow(g_topLog, width - S(352), tabY, S(100), tabH, TRUE);
     MoveWindow(g_topHistory, width - S(460), tabY, S(100), tabH, TRUE);
-    MoveWindow(g_searchHost, width - S(780), tabY, S(310), tabH, TRUE);
+    // Keep the search box between the page tabs and the top-right buttons:
+    // narrow windows shrink it, and if there is no usable width left it is
+    // hidden instead of sliding underneath the tabs.
+    int tabsRight = S(12) + 2 * S(140) + S(130);
+    int searchRight = width - S(470);
+    int searchLeft = std::max(tabsRight + S(10), searchRight - S(310));
+    int searchW = searchRight - searchLeft;
+    bool showSearch = searchW >= S(140);
+    if (g_searchHost) {
+        if (showSearch) {
+            ShowWindow(g_searchHost, SW_SHOW);
+            MoveWindow(g_searchHost, searchLeft, tabY, searchW, tabH, TRUE);
+        } else {
+            ShowWindow(g_searchHost, SW_HIDE);
+        }
+    }
 
     int breakdownH = g_tab == 0 ? S(210) : 0;
     int breakdownY = bottom - breakdownH;
