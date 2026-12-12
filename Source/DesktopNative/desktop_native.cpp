@@ -35,6 +35,7 @@
 
 #include "sqlite3.h"
 #include "native_i18n.h"
+#include "schema_comments.h"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "uxtheme.lib")
@@ -675,6 +676,8 @@ const char* kDbSchema =
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_skin','ember');"
     "PRAGMA user_version=8;";
 
+bool WriteSchemaComments(sqlite3* db);
+
 bool CreateDbFile(const std::wstring& path) {
     size_t slash = path.find_last_of(L"\\/");
     if (slash != std::wstring::npos) {
@@ -694,6 +697,7 @@ bool CreateDbFile(const std::wstring& path) {
     char* error = nullptr;
     int rc = sqlite3_exec(db, kDbSchema, nullptr, nullptr, &error);
     if (error) sqlite3_free(error);
+    if (rc == SQLITE_OK) WriteSchemaComments(db);
     sqlite3_close(db);
     return rc == SQLITE_OK;
 }
@@ -756,6 +760,66 @@ void BindText(sqlite3_stmt* stmt, int index, const std::wstring& value) {
 std::wstring ColText(sqlite3_stmt* stmt, int col) {
     const unsigned char* text = sqlite3_column_text(stmt, col);
     return CleanText(ToW((const char*)text));
+}
+
+bool WriteSchemaComments(sqlite3* db) {
+    if (!db) return false;
+    if (sqlite3_exec(db,
+        "CREATE TABLE IF NOT EXISTS ddh_schema_comments("
+        "table_name TEXT NOT NULL,column_name TEXT NOT NULL,description TEXT NOT NULL,"
+        "PRIMARY KEY(table_name,column_name));",
+        nullptr, nullptr, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db,
+        "INSERT OR REPLACE INTO ddh_schema_comments(table_name,column_name,description) "
+        "VALUES(?1,?2,?3);", -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    bool ok = true;
+    for (const SchemaComment& comment : kSchemaComments) {
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+        BindText(stmt, 1, comment.table_name);
+        BindText(stmt, 2, comment.column_name);
+        BindText(stmt, 3, comment.description);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            ok = false;
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool SchemaCommentsComplete() {
+    if (!g_db) return false;
+    sqlite3_stmt* stmt = nullptr;
+    bool complete = false;
+    if (Prepare("SELECT COUNT(*) FROM ddh_schema_comments;", &stmt)) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            int count = sqlite3_column_int(stmt, 0);
+            complete = count >= (int)(sizeof(kSchemaComments) / sizeof(kSchemaComments[0]));
+        }
+        sqlite3_finalize(stmt);
+    }
+    return complete;
+}
+
+void EnsureSchemaComments() {
+    if (!g_db || SchemaCommentsComplete()) return;
+    std::wstring path = DbPath();
+    if (path.empty()) return;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(ToU8(path).c_str(), &db,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return;
+    }
+    sqlite3_busy_timeout(db, 1500);
+    WriteSchemaComments(db);
+    sqlite3_close(db);
 }
 
 std::wstring LatestSession() {
@@ -3541,6 +3605,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     ReleaseDC(nullptr, screen);
 
     OpenDb();
+    EnsureSchemaComments();
     g_lang = LanguageIndexFromCode(ReadSetting(L"ui_language", L"CN"));
     std::wstring windowTitle = Tr(L"app.title");
 
