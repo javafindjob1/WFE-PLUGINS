@@ -201,6 +201,7 @@ static volatile LONG  g_evReady[DDH_MAX_EVENTS];
 static bool DdhReadMapName(char* out, size_t cap);
 static size_t DdhUtf8SafeCopy(char* dst, size_t cap, const char* src, size_t maxBytes);
 static bool DdhCachedTitleByCode(uint32_t code, char* out, size_t cap);
+static void DdhCleanName(const char* src, char* out, size_t cap);
 #include "ddh_sqlite.inc"
 static HMODULE        g_self = NULL;
 
@@ -2573,23 +2574,35 @@ static void ResolveName(uint32_t obj, uint32_t code, char* out, size_t outSize)
         return;
     }
 
-    DdhUtf8SafeCopy(out, outSize, tmp, outSize - 1);
+    /* 引擎名字里带 |cAARRGGBB / |r 样式码，缓存和对外一律只保留纯文本，
+       阵亡总结、结算标签、数据库都拿到干净的名字。 */
+    char clean[64] = { 0 };
+    DdhCleanName(tmp, clean, sizeof(clean));
+    if (!clean[0])
+    {
+        const LONG n = InterlockedIncrement(&g_nameFailLogged);
+        if (n <= 3)
+            LogLine("类型码名称表解析为空名：code=0x%08X", code);
+        return;
+    }
+
+    DdhUtf8SafeCopy(out, outSize, clean, outSize - 1);
     if (g_nameCacheCount < 128)
     {
         g_nameCache[g_nameCacheCount].code = code;
-        DdhUtf8SafeCopy(g_nameCache[g_nameCacheCount].name, sizeof(g_nameCache[0].name), tmp, sizeof(g_nameCache[0].name) - 1);
+        DdhUtf8SafeCopy(g_nameCache[g_nameCacheCount].name, sizeof(g_nameCache[0].name), clean, sizeof(g_nameCache[0].name) - 1);
         g_nameCacheCount++;
     }
     else
     {
         /* 缓存满了：覆盖最后一个槽位（只缓存成功结果） */
         g_nameCache[127].code = code;
-        DdhUtf8SafeCopy(g_nameCache[127].name, sizeof(g_nameCache[0].name), tmp, sizeof(g_nameCache[0].name) - 1);
+        DdhUtf8SafeCopy(g_nameCache[127].name, sizeof(g_nameCache[0].name), clean, sizeof(g_nameCache[0].name) - 1);
     }
 
     const LONG n = InterlockedIncrement(&g_nameOkLogged);
     if (n <= 5)
-        LogLine("类型码名称表解析成功：code=0x%08X 名字=%s", code, tmp);
+        LogLine("类型码名称表解析成功：code=0x%08X 名字=%s", code, clean);
 }
 
 struct DdhTitleCacheEntry
@@ -2612,7 +2625,10 @@ static bool DdhCachedTitleByCode(uint32_t code, char* out, size_t cap)
     {
         const DdhTitleCacheEntry* e = &g_ddhTitleCache[i];
         if (e->code != code || !e->valid || !e->title[0]) continue;
-        DdhUtf8SafeCopy(out, cap, e->title, cap - 1);
+        char clean[64] = { 0 };
+        DdhCleanName(e->title, clean, sizeof(clean));
+        if (!clean[0]) return false;
+        DdhUtf8SafeCopy(out, cap, clean, cap - 1);
         return out[0] != 0;
     }
     return false;
@@ -2653,7 +2669,13 @@ static bool DdhCaptureTitleByObject(uint32_t obj, uint32_t code)
     if (!text[0] || strcmp(text, "The Unknown Hero") == 0)
         return false;   /* Valid response: this type has no proper name. */
 
-    DdhUtf8SafeCopy(slot->title, sizeof(slot->title), text, sizeof(slot->title) - 1);
+    /* 称谓同样可能带 |cAARRGGBB / |r 样式码，缓存前先清掉。 */
+    char clean[0x100] = { 0 };
+    DdhCleanName(text, clean, sizeof(clean));
+    if (!clean[0] || strcmp(clean, "The Unknown Hero") == 0)
+        return false;
+
+    DdhUtf8SafeCopy(slot->title, sizeof(slot->title), clean, sizeof(slot->title) - 1);
     return slot->title[0] != 0;
 }
 
@@ -3091,10 +3113,9 @@ static void DdhFormatHms(char* out, size_t cap)
 
 static void DdhTruncateUtf8(char* s, size_t cap, size_t maxBytes);   /* 定义在后�?*/
 
-/* �?“名�?类型�?�?拼进固定大小�?out�?*不越界、不切坏 UTF-8、不触发无效参数**�?
-   名字先按 UTF-8 边界截到“放得下 �?�?�?+ 结束符”的长度，再�?_snprintf_s(...,_TRUNCATE)�?
-   （sprintf_s 放不下会 _invoke_watson �?__fastfail(0xC0000409)：真�?2026-10-31 20:22:52
-     就是长名�?“……【辅助单位�?e009)�?写进 64 字节标签把游戏带走的。） */
+/* 清理魔兽富文本样式码：|c + 1~8 位十六进制（含紧邻的括号）、|r 复位码，
+   以及 16 字节名字字段被截断后残留的 "(|c" 尾巴。规则与桌面端
+   Core/Wc3Text.Clean 保持一致，幂等，可以重复调用。 */
 static void DdhCleanName(const char* src, char* out, size_t cap)
 {
     if (!out || cap < 2) return;
@@ -3103,19 +3124,30 @@ static void DdhCleanName(const char* src, char* out, size_t cap)
     size_t o = 0;
     for (size_t i = 0; src[i] && o + 1 < cap; )
     {
-        if (src[i] == '|' && (src[i + 1] == 'c' || src[i + 1] == 'C'))
+        size_t j = i;
+        if (src[j] == '(') ++j;
+        if (src[j] == '|' && (src[j + 1] == 'c' || src[j + 1] == 'C'))
         {
-            int j = 2;
-            bool hex = true;
-            for (; j < 10; j++)
+            size_t k = j + 2;
+            int digits = 0;
+            while (src[k] && digits < 8 &&
+                   ((src[k] >= '0' && src[k] <= '9') ||
+                    (src[k] >= 'a' && src[k] <= 'f') ||
+                    (src[k] >= 'A' && src[k] <= 'F')))
             {
-                const char c = src[i + j];
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-                { hex = false; break; }
+                ++k;
+                ++digits;
             }
-            if (hex) { i += 10; continue; }
+            if (digits > 0)
+            {
+                if (src[k] == ')') ++k;
+                i = k;
+                continue;
+            }
         }
-        if (src[i] == '|' && (src[i + 1] == 'r' || src[i + 1] == 'R'))
+        if (src[i] == '|' && (src[i + 1] == 'r' || src[i + 1] == 'R') &&
+            !((src[i + 2] >= 'a' && src[i + 2] <= 'z') ||
+              (src[i + 2] >= 'A' && src[i + 2] <= 'Z')))
         {
             i += 2;
             continue;
@@ -3123,8 +3155,30 @@ static void DdhCleanName(const char* src, char* out, size_t cap)
         out[o++] = src[i++];
     }
     out[o] = 0;
+    /* 名字被 16 字节字段截断时，末尾可能只剩 "(|c" / "|c" */
+    while (o >= 2 && out[o - 2] == '|' && (out[o - 1] == 'c' || out[o - 1] == 'C'))
+    {
+        o -= 2;
+        if (o > 0 && out[o - 1] == '(') --o;
+        out[o] = 0;
+    }
+    /* 去掉清理后留下的首尾空白（与 Wc3Text.Clean 的 Trim 一致） */
+    size_t start = 0;
+    while (start < o && (unsigned char)out[start] <= ' ') ++start;
+    size_t end = o;
+    while (end > start && (unsigned char)out[end - 1] <= ' ') --end;
+    if (start > 0 || end < o)
+    {
+        memmove(out, out + start, end - start);
+        out[end - start] = 0;
+    }
 }
 
+/* “名字(类型码)”拼进固定大小的 out：*不越界、不切坏 UTF-8、不触发无效参数*。
+   名字先按 UTF-8 边界截到“放得下 类型码 + 括号 + 结束符”的长度，再经
+   _snprintf_s(...,_TRUNCATE)：
+   （sprintf_s 放不下会 _invoke_watson → __fastfail(0xC0000409)：真实 2026-10-31 20:22:52
+     就是长名字 "……【辅助单位】e009)" 写进 64 字节标签把游戏带走的。） */
 static void DdhComposeLabel(const char* name, const char* codeTxt, char* out, size_t cap)
 {
     if (!out || cap < 2) { if (out && cap) out[0] = 0; return; }
@@ -3188,8 +3242,16 @@ static void DdhUnitLabelSafe(uint32_t, uint32_t code, char* out, size_t cap)
         {
             if (g_nameCache[i].code == code && g_nameCache[i].name[0])
             {
-                DdhUtf8SafeCopy(out, cap, g_nameCache[i].name, cap - 1);
-                return;
+                /* 缓存已在 ResolveName 里清理过；这里再清一次，防止旧缓存
+                   或其它填充路径把样式码带到阵亡总结/结算标签里。 */
+                char clean[96] = { 0 };
+                DdhCleanName(g_nameCache[i].name, clean, sizeof(clean));
+                if (clean[0])
+                {
+                    DdhUtf8SafeCopy(out, cap, clean, cap - 1);
+                    return;
+                }
+                break;
             }
         }
         DdhCodeText(code, out, cap);

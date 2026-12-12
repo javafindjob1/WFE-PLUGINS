@@ -1399,17 +1399,26 @@ static int DdhSummaryChartKind(const DdhEvent* e)
     return 1;
 }
 
+/* 来源标签先清掉魔兽样式码，阵亡总结里只显示纯文本的名字。 */
+static void DdhSummaryCopyLabel(char* dst, size_t cap, const char* label)
+{
+    if (!dst || cap < 2 || !label || !label[0]) return;
+    char clean[64] = { 0 };
+    DdhCleanName(label, clean, sizeof(clean));
+    if (clean[0])
+        DdhUtf8SafeCopy(dst, cap, clean, cap - 1);
+}
+
 static int DdhSummaryChartSource(uint32_t addr, uint32_t code, const char* label)
 {
     for (int i = 0; i < g_ddhSummaryChart.sourceCount; ++i)
         if (code ? g_ddhSummaryChart.source[i].code == code
                  : g_ddhSummaryChart.source[i].addr == addr)
         {
-            if (!g_ddhSummaryChart.source[i].label[0] && label && label[0])
-                DdhUtf8SafeCopy(g_ddhSummaryChart.source[i].label,
-                                sizeof(g_ddhSummaryChart.source[i].label),
-                                label,
-                                sizeof(g_ddhSummaryChart.source[i].label) - 1);
+            if (!g_ddhSummaryChart.source[i].label[0])
+                DdhSummaryCopyLabel(g_ddhSummaryChart.source[i].label,
+                                    sizeof(g_ddhSummaryChart.source[i].label),
+                                    label);
             return i;
         }
     if (g_ddhSummaryChart.sourceCount >= DDH_SUMMARY_CHART_MAX_SRC) return -1;
@@ -1417,11 +1426,9 @@ static int DdhSummaryChartSource(uint32_t addr, uint32_t code, const char* label
     g_ddhSummaryChart.source[i].addr = addr;
     g_ddhSummaryChart.source[i].code = code;
     g_ddhSummaryChart.source[i].total = 0.0f;
-    if (label && label[0])
-        DdhUtf8SafeCopy(g_ddhSummaryChart.source[i].label,
+    DdhSummaryCopyLabel(g_ddhSummaryChart.source[i].label,
                         sizeof(g_ddhSummaryChart.source[i].label),
-                        label,
-                        sizeof(g_ddhSummaryChart.source[i].label) - 1);
+                        label);
     return i;
 }
 
@@ -1501,11 +1508,9 @@ static int DdhSummaryChartBuild(uint32_t victim)
             g_ddhSummaryChart.fatalSource = e->source;
             g_ddhSummaryChart.fatalOwnerPid = (uint32_t)ResolveOwnerPid(e->source);
             g_ddhSummaryChart.fatalCode = e->sourceCode;
-            if (e->sourceName[0])
-                DdhUtf8SafeCopy(g_ddhSummaryChart.fatalName,
+            DdhSummaryCopyLabel(g_ddhSummaryChart.fatalName,
                                 sizeof(g_ddhSummaryChart.fatalName),
-                                e->sourceName,
-                                sizeof(g_ddhSummaryChart.fatalName) - 1);
+                                e->sourceName);
         }
         const uint32_t age = endTick - e->tickMs;
         if (age >= DDH_SUMMARY_CHART_SECONDS * 1000u) continue;
@@ -1581,7 +1586,12 @@ static void DdhSummaryKillerText(char* out, size_t cap)
     };
     const int language = DdhSummaryLanguageId();
     if (!source || !source[0]) source = unknownSources[language];
-    DdhUtf8SafeCopy(name, sizeof(name), source, 30);
+    DdhCleanName(source, name, sizeof(name));
+    if (!name[0])
+        DdhUtf8SafeCopy(name, sizeof(name), unknownSources[language],
+                        sizeof(name) - 1);
+    else
+        DdhTruncateUtf8(name, sizeof(name), 30);
     DdhSprintf(out, cap, "%s · %s", killerLabels[language], name);
 }
 
