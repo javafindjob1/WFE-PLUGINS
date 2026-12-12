@@ -1406,6 +1406,34 @@ void AddColumn(HWND list, int index, const wchar_t* text, int width) {
     ListView_InsertColumn(list, index, &column);
 }
 
+// Win11 table frame: replace the system WS_BORDER (black 1px) with a subtle
+// light border while keeping the 1px non-client inset, so content is not
+// covered by the frame.
+LRESULT CALLBACK ListFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR) {
+    if (msg == WM_NCPAINT) {
+        HDC dc = GetWindowDC(hwnd);
+        if (dc) {
+            RECT rc;
+            GetWindowRect(hwnd, &rc);
+            OffsetRect(&rc, -rc.left, -rc.top);
+            HBRUSH border = CreateSolidBrush(RGB(214, 214, 214));
+            FrameRect(dc, &rc, border);
+            DeleteObject(border);
+            ReleaseDC(hwnd, dc);
+        }
+        (void)wp;
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+void StyleListFrame(HWND list) {
+    if (!list) return;
+    SetWindowSubclass(list, ListFrameProc, 7, 0);
+    RedrawWindow(list, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
+}
+
 void StyleList(HWND list) {
     ListView_SetExtendedListViewStyle(list,
         LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
@@ -1836,6 +1864,7 @@ void CreateControls(HWND parent) {
             LVS_SHOWSELALWAYS | WS_BORDER,
             0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
         StyleList(g_lists[i]);
+        StyleListFrame(g_lists[i]);
     }
     CreateListColumns();
     SetWindowSubclass(g_lists[1], EventListProc, 0, 0);
@@ -1852,6 +1881,7 @@ void CreateControls(HWND parent) {
         LVS_SHOWSELALWAYS | WS_BORDER,
         0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
     StyleList(g_bdList);
+    StyleListFrame(g_bdList);
     AddColumns(g_bdList, kBreakdownColumns);
     RefreshListHeader(g_bdList);
     ShowWindow(g_lists[2], SW_HIDE);
@@ -2972,6 +3002,7 @@ LRESULT CALLBACK DetailProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER,
             0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
         StyleList(data->list);
+        StyleListFrame(data->list);
         SendMessageW(data->list, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
         AddColumns(data->list, kDetailColumns);
         UpdateColumns(data->list, kDetailColumns);
@@ -3284,6 +3315,7 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER,
             0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
         StyleList(g_histList);
+        StyleListFrame(g_histList);
         SendMessageW(g_histList, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
         AddColumns(g_histList, kHistoryColumns);
         UpdateColumns(g_histList, kHistoryColumns);
