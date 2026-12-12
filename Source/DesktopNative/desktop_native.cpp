@@ -1453,7 +1453,7 @@ struct NativeColumn {
 };
 
 const NativeColumn kSettlementColumns[] = {
-    { L"columns.time", 96 },
+    { L"columns.time", 84 },
     { L"columns.victim", 180 },
     { L"columns.typeCode", 80 },
     { L"columns.instanceId", 100 },
@@ -1470,11 +1470,11 @@ const NativeColumn kSettlementColumns[] = {
 };
 
 const NativeColumn kEventColumns[] = {
-    { L"columns.time", 96 },
+    { L"columns.time", 84 },
     { L"columns.victim", 180 },
     { L"columns.source", 180 },
-    { L"columns.attackComposition", 150, true },
-    { L"columns.depth", 38 },
+    { L"columns.attackComposition", 90, true },
+    { L"columns.depth", 24, true },
     { L"columns.rawDamage", 84 },
     { L"columns.engineDamage", 84 },
     { L"columns.mapDamage", 84 },
