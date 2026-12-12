@@ -253,6 +253,7 @@ export function useSnapshot() {
     language: AppLanguage,
     skin: AppSkin,
     model: {
+      debugEnabled: boolean
       debugLog: boolean
       modelEnabled: boolean
       modelSelftest: boolean
@@ -260,7 +261,12 @@ export function useSnapshot() {
       mapScan: boolean
       hookModel: boolean
       engineProbe: boolean
-      modelCam: string
+      hotkeyTilde: string
+      hotkeyRecord: string
+      hotkeyCancel: string
+      hotkeyQuery: string
+      hotkeySelftest: string
+      summaryNameMode: string
     },
   ) => {
     settingsSaving.value = true

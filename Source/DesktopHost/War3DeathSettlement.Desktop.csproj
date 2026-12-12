@@ -12,6 +12,11 @@
     <SelfContained>false</SelfContained>
     <AppHostRelativeDotNet>runtime</AppHostRelativeDotNet>
     <PublishSingleFile>false</PublishSingleFile>
+    <!-- 单文件发布（命令行覆盖 PublishSingleFile/SelfContained 时）必须把
+         WebView2Loader.dll 等原生库打进 bundle 并在启动时解压；否则单独分发 exe
+         时 DllImport 失败，报 “Dll was not found.”（问题.md P191）。
+         多文件发布不受该属性影响。 -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <PublishReadyToRun>false</PublishReadyToRun>
     <PublishTrimmed>false</PublishTrimmed>
     <AssemblyName>War3DeathSettlement</AssemblyName>

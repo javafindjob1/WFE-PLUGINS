@@ -430,27 +430,49 @@ static char g_ddhDebugFile[MAX_PATH];
 static void DdhDebugPaths(void)
 {
     if (g_ddhDebugFlag[0]) return;
-    char dir[MAX_PATH] = { 0 };
-    if (!GetTempPathA(MAX_PATH, dir)) dir[0] = 0;
-    const size_t n = strlen(dir);
-    if (n + 18 < sizeof(g_ddhDebugFlag))
+
+    /* 兼容开关文件放到 %LOCALAPPDATA%\War3DeathSettlement\ddh\，
+       和 SQLite/其它插件数据放在一起；日志文件仍写 %TEMP%。 */
+    char base[MAX_PATH] = { 0 };
+    DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, (DWORD)sizeof(base));
+    if (n == 0 || !base[0])
     {
-        memcpy(g_ddhDebugFlag, dir, n);
-        memcpy(g_ddhDebugFlag + n, "war3ddh-debug.on", 18);
-        memcpy(g_ddhDebugFile, dir, n);
-        memcpy(g_ddhDebugFile + n, "war3ddh-debug.log", 19);
+        if (!GetTempPathA((DWORD)sizeof(base), base)) base[0] = 0;
+    }
+    if (base[0])
+    {
+        char root[MAX_PATH] = { 0 };
+        char dir[MAX_PATH] = { 0 };
+        _snprintf_s(root, sizeof(root), _TRUNCATE, "%s\\War3DeathSettlement", base);
+        _snprintf_s(dir, sizeof(dir), _TRUNCATE, "%s\\ddh", root);
+        CreateDirectoryA(root, NULL);
+        CreateDirectoryA(dir, NULL);
+        _snprintf_s(g_ddhDebugFlag, sizeof(g_ddhDebugFlag), _TRUNCATE,
+                    "%s\\war3ddh-debug.on", dir);
     }
     else
     {
         g_ddhDebugFlag[0] = 0;
-        g_ddhDebugFile[0] = 0;
     }
+
+    char tempDir[MAX_PATH] = { 0 };
+    if (GetTempPathA((DWORD)sizeof(tempDir), tempDir))
+    {
+        const size_t tlen = strlen(tempDir);
+        const char* sep = (tlen > 0 && (tempDir[tlen - 1] == '\\' || tempDir[tlen - 1] == '/'))
+            ? "" : "\\";
+        _snprintf_s(g_ddhDebugFile, sizeof(g_ddhDebugFile), _TRUNCATE,
+                    "%s%swar3ddh-debug.log", tempDir, sep);
+    }
+    else
+        g_ddhDebugFile[0] = 0;
 }
 
 static int DdhDebugLogOn(void)
 {
     /* 调试日志开关存在 app_settings 的 debug_log 键（1=写 %TEMP%\war3ddh-debug.log）。
-       旧版本用的 %TEMP%\war3ddh-debug.on 仍兼容：文件存在时也视为开启。 */
+       兼容开关文件：%LOCALAPPDATA%\War3DeathSettlement\ddh\war3ddh-debug.on，
+       文件存在时也视为开启。 */
     static DWORD lastCheck = 0;
     if (g_ddhDebugLog >= 0 && GetTickCount() - lastCheck < 1000) return g_ddhDebugLog;
     lastCheck = GetTickCount();
@@ -2233,6 +2255,8 @@ static void DdhAlocCodeRemember(uint32_t code)
 
 /* DdhCodeText 定义在后面（类型�?-> 可读文本）；RecordDamage 里先用，补前置声明�?*/
 static void DdhCodeText(uint32_t code, char* out, size_t cap);
+/* 从伤害事件记录“玩家第一个英雄”的名字（定义在后面）。 */
+static void DdhNotePlayerHero(int32_t owner, uint32_t code, const char* name);
 
 /* ---- 单位所属玩家号：CUnit+0x58 直接保存 0 基玩家槽位。
    GetOwningPlayer 的 vtable+0xEC 实现也是 mov eax,[ecx+0x58]。 ---- */
@@ -2782,6 +2806,12 @@ static uint32_t RecordDamage(uint32_t victim, uint32_t infoPtr, uint32_t isPhysi
         e->flags |= 1u;
     if (sourceLocust > 0)
         e->flags |= DDH_EVENT_FLAG_SOURCE_LOCUST;
+    /* 伤害总结“英雄名称”模式：从事件里记下每个玩家第一个出现的英雄。
+       镜像/马甲单位不记（它们不一定属于原英雄的玩家）。 */
+    if (!(e->flags & (DDH_EVENT_FLAG_SOURCE_ILLUSION | DDH_EVENT_FLAG_SOURCE_LOCUST)))
+        DdhNotePlayerHero(e->sourceOwner, e->sourceCode, e->sourceName);
+    if (!(e->flags & (DDH_EVENT_FLAG_VICTIM_ILLUSION | 1u)))
+        DdhNotePlayerHero(e->victimOwner, e->victimCode, e->victimName);
     DdhQueuePendingMeta(seq);
     g_shm->hdr.lastTick = e->tickMs;
     MemoryBarrier();
@@ -3421,6 +3451,8 @@ static double DdhSourceValue(const DdhSrcStat* s, bool useNet)
 }
 
 static void DdhPlayerNameCached(int32_t owner, char* out, size_t cap);
+/* 伤害总结里“玩家名称”可按配置换成“玩家第一个英雄名称”（summary_name_mode=hero）。 */
+static void DdhPlayerDisplayNameCached(int32_t owner, char* out, size_t cap);
 
 static int DdhDistinctOwnerCount(const DdhSrcStat* src, uint32_t n,
                                  bool useNet)
@@ -3537,7 +3569,7 @@ static int DdhBuildShareItems(const DdhSrcStat* src, uint32_t n, double totalNet
     {
         if (sums[k].value <= 0.01) continue;
         char playerName[96] = { 0 };
-        DdhPlayerNameCached(sums[k].owner, playerName, sizeof(playerName));
+        DdhPlayerDisplayNameCached(sums[k].owner, playerName, sizeof(playerName));
         DdhAppendShareItem(playerName, sums[k].value, denom,
                            out, outCap, &used);
     }
@@ -3949,6 +3981,70 @@ static void DdhPlayerNameCached(int32_t owner, char* out, size_t cap)
         DdhSprintf(out, cap, "玩家%d", owner + 1);
     else
         strcpy_s(out, cap, "其他");
+}
+
+/* ---------------------------------------------------------------------------
+   伤害总结的“玩家名称”来源可配置：
+     app_settings.summary_name_mode = player（默认，玩家昵称）/ hero（玩家第一个英雄）
+   英雄名不从分组/JASS 接口枚举（容易不同步），而是直接从伤害事件里取：
+   RecordDamage 抓到的事件里带单位类型码、所属玩家和已解析名字，每个玩家
+   记录第一次出现的英雄单位名字；查不到就回退玩家昵称。
+   伤害钩子里不调 JASS/SQLite：英雄名来自事件本身，配置只在游戏线程安全点读取。
+   --------------------------------------------------------------------------- */
+static volatile LONG g_ddhSummaryNameMode = -1;   /* -1=未读取 0=player 1=hero */
+static volatile LONG g_ddhSummaryNameModeAt = 0;
+
+static void DdhRefreshSummaryNameMode(void)
+{
+    const DWORD now = GetTickCount();
+    const DWORD last = (DWORD)InterlockedCompareExchange(&g_ddhSummaryNameModeAt, 0, 0);
+    if (g_ddhSummaryNameMode >= 0 && (DWORD)(now - last) < 1000u) return;
+
+    char mode[32] = { 0 };
+    int hero = 0;
+    if (DdhDbReadAppSettingText("summary_name_mode", mode, sizeof(mode)))
+        hero = (_stricmp(mode, "hero") == 0) ? 1 : 0;
+    InterlockedExchange(&g_ddhSummaryNameMode, hero);
+    InterlockedExchange(&g_ddhSummaryNameModeAt, (LONG)now);
+}
+
+static char g_ddhPlayerHeroNames[24][96];
+static volatile LONG g_ddhPlayerHeroNameLogged = 0;
+
+/* RecordDamage 里调用：记录该玩家第一次在伤害事件中出现的英雄名字。 */
+static void DdhNotePlayerHero(int32_t owner, uint32_t code, const char* name)
+{
+    if (owner < 0 || owner >= 24) return;
+    if (!DdhIsHeroCode(code)) return;
+    if (g_ddhPlayerHeroNames[owner][0]) return;
+    if (!name || !name[0]) return;
+
+    char codeTxt[8] = { 0 };
+    DdhCodeText(code, codeTxt, sizeof(codeTxt));
+    if (codeTxt[0] && strcmp(name, codeTxt) == 0) return;   /* 名字没解析出来 */
+
+    char clean[96] = { 0 };
+    DdhCleanName(name, clean, sizeof(clean));
+    if (!clean[0]) return;
+
+    strncpy_s(g_ddhPlayerHeroNames[owner],
+              sizeof(g_ddhPlayerHeroNames[owner]), clean, _TRUNCATE);
+    if (InterlockedIncrement(&g_ddhPlayerHeroNameLogged) <= 24)
+        LogLine("伤害总结：玩家%d 第一个英雄=%s（伤害事件）", owner + 1, clean);
+}
+
+/* 伤害钩子/消息拼装用：只读缓存；没备好就退回玩家昵称。 */
+static void DdhPlayerDisplayNameCached(int32_t owner, char* out, size_t cap)
+{
+    if (!out || cap < 2) return;
+    out[0] = 0;
+    if (InterlockedCompareExchange(&g_ddhSummaryNameMode, 0, 0) > 0 &&
+        owner >= 0 && owner < 24 && g_ddhPlayerHeroNames[owner][0])
+    {
+        strncpy_s(out, cap, g_ddhPlayerHeroNames[owner], _TRUNCATE);
+        return;
+    }
+    DdhPlayerNameCached(owner, out, cap);
 }
 
 static uint32_t DdhGetPlayersNative(void)
@@ -4647,30 +4743,155 @@ static void DdhTrackEvent(const DdhEvent* e)
 
 /* v12：热键动作要**立刻**在游戏线程执�?—�?窗口消息通道（实现见 DdhProcessPending 之后�?*/
 static int  DdhEnsureGameWnd(void);
-static void DdhPostHotkeyToGame(void);
+
+/* ---- 可改键配置：app_settings 键 hotkey_*，格式 "ctrl+alt+r" / "~" / "shift+f1" ---- */
+typedef struct { UINT mods; UINT vk; } DdhHotkey;
+
+static char DdhHotkeyLower(char c)
+{
+    if (c >= 'A' && c <= 'Z') return (char)(c - 'A' + 'a');
+    return c;
+}
+
+static void DdhHotkeyLowerAll(char* s)
+{
+    for (; s && *s; ++s) *s = DdhHotkeyLower(*s);
+}
+
+static int DdhHotkeyKeyFromName(const char* name, UINT* vk)
+{
+    if (!name || !name[0] || !vk) return 0;
+    if (!name[1])
+    {
+        const char c = name[0];
+        if (c >= 'a' && c <= 'z') { *vk = (UINT)(c - 'a' + 'A'); return 1; }
+        if (c >= '0' && c <= '9') { *vk = (UINT)c; return 1; }
+        switch (c)
+        {
+        case '~': case '`': *vk = VK_OEM_3; return 1;
+        case '-': *vk = VK_OEM_MINUS; return 1;
+        case '=': *vk = VK_OEM_PLUS; return 1;
+        case '[': *vk = VK_OEM_4; return 1;
+        case ']': *vk = VK_OEM_6; return 1;
+        case ';': *vk = VK_OEM_1; return 1;
+        case '\'': *vk = VK_OEM_7; return 1;
+        case ',': *vk = VK_OEM_COMMA; return 1;
+        case '.': *vk = VK_OEM_PERIOD; return 1;
+        case '/': *vk = VK_OEM_2; return 1;
+        case '\\': *vk = VK_OEM_5; return 1;
+        default: break;
+        }
+        return 0;
+    }
+    if (name[0] == 'f' && name[1] >= '0' && name[1] <= '9')
+    {
+        const int n = atoi(name + 1);
+        if (n >= 1 && n <= 24) { *vk = (UINT)(VK_F1 + n - 1); return 1; }
+        return 0;
+    }
+    static const struct { const char* name; UINT vk; } kNamed[] = {
+        { "space", VK_SPACE }, { "tab", VK_TAB },
+        { "backspace", VK_BACK }, { "insert", VK_INSERT }, { "delete", VK_DELETE },
+        { "del", VK_DELETE }, { "home", VK_HOME }, { "end", VK_END },
+        { "pageup", VK_PRIOR }, { "pagedown", VK_NEXT },
+        { "left", VK_LEFT }, { "right", VK_RIGHT }, { "up", VK_UP }, { "down", VK_DOWN },
+        { "numpad0", VK_NUMPAD0 }, { "numpad1", VK_NUMPAD1 }, { "numpad2", VK_NUMPAD2 },
+        { "numpad3", VK_NUMPAD3 }, { "numpad4", VK_NUMPAD4 }, { "numpad5", VK_NUMPAD5 },
+        { "numpad6", VK_NUMPAD6 }, { "numpad7", VK_NUMPAD7 }, { "numpad8", VK_NUMPAD8 },
+        { "numpad9", VK_NUMPAD9 }, { "numpadadd", VK_ADD },
+        { "numpadsubtract", VK_SUBTRACT }, { "numpadmultiply", VK_MULTIPLY },
+        { "numpaddivide", VK_DIVIDE },
+    };
+    for (int i = 0; i < (int)(sizeof(kNamed) / sizeof(kNamed[0])); ++i)
+        if (_stricmp(name, kNamed[i].name) == 0) { *vk = kNamed[i].vk; return 1; }
+    return 0;
+}
+
+static int DdhParseHotkey(const char* text, DdhHotkey* out, UINT defMods, UINT defVk)
+{
+    if (!out) return 0;
+    out->mods = defMods;
+    out->vk = defVk;
+    if (!text || !text[0]) return 1;
+
+    UINT mods = 0;
+    char key[32] = { 0 };
+    const char* p = text;
+    while (*p)
+    {
+        const char* plus = strchr(p, '+');
+        const size_t len = plus ? (size_t)(plus - p) : strlen(p);
+        if (len == 0 || len >= sizeof(key)) return 0;
+        if (!plus)
+        {
+            memcpy(key, p, len);
+            key[len] = 0;
+            break;
+        }
+        char token[32] = { 0 };
+        memcpy(token, p, len);
+        DdhHotkeyLowerAll(token);
+        if (strcmp(token, "ctrl") == 0 || strcmp(token, "control") == 0) mods |= MOD_CONTROL;
+        else if (strcmp(token, "alt") == 0) mods |= MOD_ALT;
+        else if (strcmp(token, "shift") == 0) mods |= MOD_SHIFT;
+        else if (strcmp(token, "win") == 0 || strcmp(token, "meta") == 0) mods |= MOD_WIN;
+        else return 0;
+        p = plus + 1;
+    }
+    DdhHotkeyLowerAll(key);
+    UINT vk = 0;
+    if (!DdhHotkeyKeyFromName(key, &vk)) return 0;
+    out->mods = mods;
+    out->vk = vk;
+    return 1;
+}
+
+static DdhHotkey DdhReadHotkey(const char* settingKey, UINT defMods, UINT defVk)
+{
+    DdhHotkey hk;
+    hk.mods = defMods;
+    hk.vk = defVk;
+    char buf[64] = { 0 };
+    if (settingKey && DdhDbReadAppSettingText(settingKey, buf, sizeof(buf)) && buf[0])
+    {
+        DdhHotkey parsed;
+        if (DdhParseHotkey(buf, &parsed, defMods, defVk)) hk = parsed;
+    }
+    return hk;
+}
+
+static void DdhHotkeyName(const DdhHotkey* hk, char* out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!hk || !hk->vk) { strncpy_s(out, cap, "未设置", _TRUNCATE); return; }
+    if (hk->mods & MOD_CONTROL) strcat_s(out, cap, "Ctrl+");
+    if (hk->mods & MOD_ALT) strcat_s(out, cap, "Alt+");
+    if (hk->mods & MOD_SHIFT) strcat_s(out, cap, "Shift+");
+    if (hk->mods & MOD_WIN) strcat_s(out, cap, "Win+");
+    char key[24] = { 0 };
+    if ((hk->vk >= 'A' && hk->vk <= 'Z') || (hk->vk >= '0' && hk->vk <= '9'))
+    {
+        key[0] = (char)hk->vk;
+        key[1] = 0;
+    }
+    else if (hk->vk == VK_OEM_3) strcpy_s(key, "~");
+    else if (hk->vk >= VK_F1 && hk->vk <= VK_F24)
+        DdhSprintf(key, sizeof(key), "F%d", (int)(hk->vk - VK_F1 + 1));
+    else DdhSprintf(key, sizeof(key), "VK%02X", (unsigned)hk->vk);
+    strcat_s(out, cap, key);
+}
 
 /* ---------------------------------------------------------------------------
-   热键线程：只注册热键、收 WM_HOTKEY、置待办标志位，并立�?PostMessage 给游戏窗�?
+   热键线程：托管游戏窗口和游戏时钟；自定义热键改由游戏窗口过程处理
+   （支持单键绑定；聊天框打开时不触发，按键交给聊天输入）。
    --------------------------------------------------------------------------- */
 static DWORD WINAPI DdhHotkeyThreadProc(LPVOID)
 {
     g_ddhHkThreadId = GetCurrentThreadId();
 
-    const UINT mod = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-    const BOOL rR = RegisterHotKey(NULL, DDH_HK_ID_R, mod, 'R');
-    const BOOL rS = RegisterHotKey(NULL, DDH_HK_ID_S, mod, 'S');
-    const BOOL rQ = RegisterHotKey(NULL, DDH_HK_ID_Q, mod, 'Q');
-    const BOOL rM = RegisterHotKey(NULL, DDH_HK_ID_M, mod, 'M');
-
-    LogLine("热键：线程已启动 tid=%lu，Ctrl+Alt+R=%s S=%s Q=%s M=%s（注册失败一般是被别的软件占用）",
-            (unsigned long)g_ddhHkThreadId,
-            rR ? "成功" : "失败", rS ? "成功" : "失败", rQ ? "成功" : "失败", rM ? "成功" : "失败");
-
-    if (!rR && !rS && !rQ)
-    {
-        LogLine("热键：三个组合键一个都没注册上，本次热键不可用（伤害钩子/统计不受影响）");
-        /* �?return：仍要托管游戏窗口，面板 TTL tick / 属性投递还要靠这条线程�?*/
-    }
+    LogLine("热键：线程已启动 tid=%lu（动作改由游戏窗口处理：支持单键、聊天时不触发）",
+            (unsigned long)g_ddhHkThreadId);
 
     /* v12：先把游戏窗口挂上，之后每个热键都能立刻在游戏线程执行（毫秒级，不等伤害事件�?*/
     if (!DdhEnsureGameWnd())
@@ -4691,38 +4912,12 @@ static DWORD WINAPI DdhHotkeyThreadProc(LPVOID)
             {
                 if (msg.message == WM_QUIT) { quit = true; break; }
 
-                if (msg.message == WM_HOTKEY)
-                {
-                    /* 注意：WM_HOTKEY �?wParam 是【注册时给的 id】，不是按键码；
-                       按键字母�?id 反查（以前这里直�?(char)wParam，日志里打出来是乱码）�?*/
-                    char keyName = '?';
-                    switch ((uint32_t)msg.wParam)
-                    {
-                    case DDH_HK_ID_R: InterlockedExchange(&g_ddhPendR, 1); keyName = 'R'; break;
-                    case DDH_HK_ID_S: InterlockedExchange(&g_ddhPendS, 1); keyName = 'S'; break;
-                    case DDH_HK_ID_Q: InterlockedExchange(&g_ddhPendQ, 1); keyName = 'Q'; break;
-                    case DDH_HK_ID_M: InterlockedExchange(&g_ddhPendM, 1); keyName = 'M'; break;
-                    default: break;
-                    }
-                    /* 热键按下本身记一条（限流），真机排查“热键到底有没有被系统发给游戏”用 */
-                    if (InterlockedIncrement(&g_ddhHkPressLogged) <= 30)
-                        LogLine("热键：收到 Ctrl+Alt+%c（立刻投给游戏线程执行）", keyName);
-
-                    /* v12：立刻让游戏线程执行，不再等下一次伤害事件�?
-                       窗口不可用时待办标志已经置位，仍会走旧的伤害事件路径兜底�?*/
-                    if (keyName != '?') DdhPostHotkeyToGame();
-                }
-
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);
             }
         }
     }
 
-    UnregisterHotKey(NULL, DDH_HK_ID_R);
-    UnregisterHotKey(NULL, DDH_HK_ID_S);
-    UnregisterHotKey(NULL, DDH_HK_ID_Q);
-    UnregisterHotKey(NULL, DDH_HK_ID_M);
     LogLine("热键：线程退出（tid=%lu）", (unsigned long)g_ddhHkThreadId);
     return 0;
 }
@@ -4732,7 +4927,7 @@ static void DdhEnsureHotkeyThread(void)
 {
     if (InterlockedCompareExchange(&g_ddhHkStarted, 1, 0) != 0) return;
 
-    LogLine("热键：游戏线程 tid=%lu，启动热键线程（Ctrl+Alt+R 记录选中单位 / S 自动发送 / Q 看统计）",
+    LogLine("热键：游戏线程 tid=%lu，启动热键线程（动作由游戏窗口处理：支持单键、聊天时不触发）",
             (unsigned long)GetCurrentThreadId());
 
     g_ddhHkThread = CreateThread(NULL, 0, DdhHotkeyThreadProc, NULL, 0, NULL);
@@ -4809,6 +5004,9 @@ static void DdhDoRecord(void)
     const uint32_t oldHits = g_ddhTrack.hits;
 
     DdhCachePlayerNames();
+    DdhRefreshSummaryNameMode();
+    /* 新一局/重新记录时清掉旧的英雄名缓存，等新的伤害事件重新记录。 */
+    memset(g_ddhPlayerHeroNames, 0, sizeof(g_ddhPlayerHeroNames));
     memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
     g_ddhTrack.unit    = unit;
     g_ddhTrack.code    = code;
@@ -4881,6 +5079,8 @@ static void DdhDoQuery(void)
     char text[768] = { 0 };
     g_msgNameRawUtf8 = 0;
     g_msgNameGbkFallback = 0;
+    /* Q 在游戏线程的消息通道里执行：这里补读一次名称来源配置。 */
+    DdhRefreshSummaryNameMode();
     if (g_ddhTrack.unit)
     {
         DdhBuildTrackText(text, sizeof(text), 0);
@@ -4909,6 +5109,8 @@ static void DdhDoQuery(void)
 /* 待办热键（只在游戏线程调用） */
 static void DdhProcessPending(void)
 {
+    /* 名称来源配置在安全点刷新（伤害钩子只读缓存，不碰 SQLite）。 */
+    DdhRefreshSummaryNameMode();
     if (InterlockedExchange(&g_ddhPendR, 0)) DdhDoRecord();
     if (InterlockedExchange(&g_ddhPendM, 0)) { LogLine("SELFTEST: manual M hotkey -> 等下一次伤害在游戏循环里执行"); InterlockedExchange(&g_selfTestRequest, 1); }
     if (InterlockedExchange(&g_ddhPendS, 0)) DdhDoCancel();
@@ -5306,34 +5508,150 @@ static void DdhMaybeStartSelfTest(void)
     SetTimer(g_gameWnd, DDH_SELFTEST_TIMER, 3000u, NULL);
     LogLine("SELFTEST: timer armed");
 }
+static DdhHotkey g_ddhHkTilde = { 0, VK_OEM_3 };
+static DdhHotkey g_ddhHkRecord = { MOD_CONTROL | MOD_ALT, 'R' };
+static DdhHotkey g_ddhHkCancel = { MOD_CONTROL | MOD_ALT, 'S' };
+static DdhHotkey g_ddhHkQuery = { MOD_CONTROL | MOD_ALT, 'Q' };
+static DdhHotkey g_ddhHkSelftest = { MOD_CONTROL | MOD_ALT, 'M' };
+static DWORD     g_ddhHkReadAt = 0;
+static volatile LONG g_ddhHkLogged = 0;
+static uint32_t  g_ddhNatChatOpen = 0;
+
+static int DdhHotkeyModsDown(UINT mods)
+{
+    if ((mods & MOD_CONTROL) && (GetKeyState(VK_CONTROL) & 0x8000) == 0) return 0;
+    if ((mods & MOD_ALT) && (GetKeyState(VK_MENU) & 0x8000) == 0) return 0;
+    if ((mods & MOD_SHIFT) && (GetKeyState(VK_SHIFT) & 0x8000) == 0) return 0;
+    if ((mods & MOD_WIN) &&
+        ((GetKeyState(VK_LWIN) & 0x8000) == 0) &&
+        ((GetKeyState(VK_RWIN) & 0x8000) == 0)) return 0;
+    return 1;
+}
+
+static void DdhRefreshHotkeys(void)
+{
+    const DWORD now = GetTickCount();
+    if (g_ddhHkReadAt && now - g_ddhHkReadAt < 3000u) return;
+    g_ddhHkReadAt = now ? now : 1u;
+    g_ddhHkTilde = DdhReadHotkey("hotkey_tilde", 0, VK_OEM_3);
+    g_ddhHkRecord = DdhReadHotkey("hotkey_record", MOD_CONTROL | MOD_ALT, 'R');
+    g_ddhHkCancel = DdhReadHotkey("hotkey_cancel", MOD_CONTROL | MOD_ALT, 'S');
+    g_ddhHkQuery = DdhReadHotkey("hotkey_query", MOD_CONTROL | MOD_ALT, 'Q');
+    g_ddhHkSelftest = DdhReadHotkey("hotkey_selftest", MOD_CONTROL | MOD_ALT, 'M');
+    if (InterlockedIncrement(&g_ddhHkLogged) == 1)
+    {
+        char t[64] = { 0 }, r[64] = { 0 }, s[64] = { 0 }, q[64] = { 0 }, m[64] = { 0 };
+        DdhHotkeyName(&g_ddhHkTilde, t, sizeof(t));
+        DdhHotkeyName(&g_ddhHkRecord, r, sizeof(r));
+        DdhHotkeyName(&g_ddhHkCancel, s, sizeof(s));
+        DdhHotkeyName(&g_ddhHkQuery, q, sizeof(q));
+        DdhHotkeyName(&g_ddhHkSelftest, m, sizeof(m));
+        LogLine("热键：改键生效 展开/隐藏=%s 记录=%s 取消=%s 统计=%s 自检=%s（支持单键，聊天时不触发）",
+                t, r, s, q, m);
+    }
+}
+
+static int DdhHotkeyMatches(const DdhHotkey* hk, WPARAM wp)
+{
+    return hk && hk->vk && wp == (WPARAM)hk->vk && DdhHotkeyModsDown(hk->mods);
+}
+
+/* 游戏内聊天框打开时，不再触发自定义热键，按键交给聊天输入。 */
+static int DdhGameChatOpen(void)
+{
+    if (!g_ddhNatChatOpen)
+    {
+        g_ddhNatChatOpen = FindNativeFunc("DzIsChatBoxOpen");
+        LogLine("热键：聊天框检测 native=0x%X", (unsigned)g_ddhNatChatOpen);
+    }
+    if (!g_ddhNatChatOpen) return 0;
+    int open = 0;
+    __try { open = ((int (__cdecl*)(void))(uintptr_t)g_ddhNatChatOpen)(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { open = 0; }
+    return open != 0;
+}
+
 static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == VK_ESCAPE)
     {
-        __try
+        /* Esc 例外：关闭总结/聊天的同时继续传给游戏，不吞键。 */
+        if (!DdhGameChatOpen())
         {
-            if (DdhSummaryChartCloseVisible())
-                return 0;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-            LogLine("阵亡总结：Esc 关闭异常 code=%08X（已吞掉）",
-                    (unsigned)GetExceptionCode());
+            __try { DdhSummaryChartCloseVisible(); }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                LogLine("阵亡总结：Esc 关闭异常 code=%08X（已吞掉）",
+                        (unsigned)GetExceptionCode());
+            }
         }
     }
 
-    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == VK_OEM_3)
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
     {
-        __try
+        /* 聊天框打开时，所有自定义热键都不触发，按键交给聊天输入。 */
+        if (!DdhGameChatOpen())
         {
-            if (DdhSummaryChartToggleVisible())
+            DdhRefreshHotkeys();
+            if (DdhHotkeyMatches(&g_ddhHkTilde, wp))
+            {
+                __try { (void)DdhSummaryChartToggleVisible(); }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    LogLine("阵亡总结：改键切换异常 code=%08X（已吞掉）",
+                            (unsigned)GetExceptionCode());
+                }
+                return 0;   /* 命中自定义键：除了 Esc，一律不向后传 */
+            }
+            if (DdhHotkeyMatches(&g_ddhHkRecord, wp))
+            {
+                InterlockedExchange(&g_ddhPendR, 1);
+                __try { DdhProcessPending(); }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    LogLine("热键：记录动作异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+                }
                 return 0;
+            }
+            if (DdhHotkeyMatches(&g_ddhHkCancel, wp))
+            {
+                InterlockedExchange(&g_ddhPendS, 1);
+                __try { DdhProcessPending(); }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    LogLine("热键：取消动作异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+                }
+                return 0;
+            }
+            if (DdhHotkeyMatches(&g_ddhHkQuery, wp))
+            {
+                InterlockedExchange(&g_ddhPendQ, 1);
+                __try { DdhProcessPending(); }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    LogLine("热键：统计动作异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+                }
+                return 0;
+            }
+            if (DdhHotkeyMatches(&g_ddhHkSelftest, wp))
+            {
+                InterlockedExchange(&g_ddhPendM, 1);
+                __try { DdhProcessPending(); }
+                __except (EXCEPTION_EXECUTE_HANDLER)
+                {
+                    LogLine("热键：自检动作异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+                }
+                return 0;
+            }
         }
-        __except (EXCEPTION_EXECUTE_HANDLER)
-        {
-            LogLine("阵亡总结：~ 切换异常 code=%08X（已吞掉）",
-                    (unsigned)GetExceptionCode());
-        }
+    }
+
+    if (msg == WM_MOUSEMOVE)
+    {
+        const int x = (int)(int16_t)LOWORD(lp);
+        const int y = (int)(int16_t)HIWORD(lp);
+        __try { DdhSummaryHoverUpdate(x, y); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
 
     if (msg == WM_LBUTTONDOWN)
@@ -5505,22 +5823,6 @@ static int DdhEnsureGameWnd(void)
     if (DdhModelHookWanted() && !g_hookDone && g_gameWnd)
         SetTimer(g_gameWnd, DDH_HOOK_TIMER, 1500u, NULL);
     return 1;
-}
-
-/* 热键线程用：把“该处理待办了”立刻投给游戏线程；失败就退回旧的伤害事件路径�?*/
-static void DdhPostHotkeyToGame(void)
-{
-    if (!DdhEnsureGameWnd())
-    {
-        if (InterlockedIncrement(&g_wndLogCount) <= 8)
-            LogLine("热键：没找到游戏窗口，本次动作退化为“下一次伤害事件时处理”（有延迟）");
-        return;
-    }
-    if (!PostMessageW(g_gameWnd, DDH_WM_HOTKEY, 0, 0))
-    {
-        if (InterlockedIncrement(&g_wndLogCount) <= 8)
-            LogLine("热键：PostMessage 失败 err=%lu（退回伤害事件处理，有延迟）", GetLastError());
-    }
 }
 
 /* DLL 卸载时把窗口过程还回去；游戏还活着的窗口不还，就会“跳到已卸载的模块”崩溃�?*/

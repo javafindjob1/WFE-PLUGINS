@@ -89,13 +89,11 @@ Write-Host ("   webview2: " + ($movedWebView2 -join ', ')) -ForegroundColor Dark
 Get-ChildItem -LiteralPath $desktopDir -Filter '*.xml' -File | Remove-Item -Force
 Get-ChildItem -LiteralPath $desktopDir -Filter '*.pdb' -File | Remove-Item -Force
 
-# WebView2Loader.dll is registered in deps.json under runtimes\win-x64\native\,
-# which the host adds to the native search path; the flat copy is redundant.
-$nativeLoader = Join-Path $desktopDir 'runtimes\win-x64\native\WebView2Loader.dll'
-$rootLoader = Join-Path $desktopDir 'WebView2Loader.dll'
-if ((Test-Path -LiteralPath $nativeLoader) -and (Test-Path -LiteralPath $rootLoader)) {
-    Remove-Item -LiteralPath $rootLoader -Force
-}
+# Keep WebView2Loader.dll at the desktop root. The deps.json entry under
+# runtimes\win-x64\native\ is not added to the DllImport search path in this
+# framework-dependent layout, so the app only loads WebView2 when the root copy
+# exists (问题.md P190). Removing it worked on the build machine only because a
+# Windows Performance Toolkit copy of the loader was on PATH.
 
 Write-Host '== collect game files ==' -ForegroundColor Cyan
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'Native\UDamageWatcher.dll') -Destination $wfeDir -Force
@@ -158,11 +156,8 @@ foreach ($name in $packageAssemblies) {
     }
 }
 
-$loader = Join-Path $desktopDir 'runtimes\win-x64\native\WebView2Loader.dll'
-if (-not (Test-Path -LiteralPath $loader)) { throw 'Missing runtimes\win-x64\native\WebView2Loader.dll' }
-if (Test-Path -LiteralPath (Join-Path $desktopDir 'WebView2Loader.dll')) {
-    throw 'Redundant WebView2Loader.dll at desktop root'
-}
+$loader = Join-Path $desktopDir 'WebView2Loader.dll'
+if (-not (Test-Path -LiteralPath $loader)) { throw 'Missing WebView2Loader.dll at desktop root' }
 
 $runtimeDir = Join-Path $desktopDir 'runtime'
 $fxrCandidates = @(Get-ChildItem -LiteralPath (Join-Path $runtimeDir 'host\fxr') -Directory -ErrorAction SilentlyContinue)

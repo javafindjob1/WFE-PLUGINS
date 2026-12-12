@@ -52,9 +52,11 @@ powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 
 ## 使用方式
 
-1. 安装`UDamageWatcher.dll`到Libraries中
+1. 安装`UDamageWatcher.dll`到Libraries中，并在 WFE 启动器里启用附加库。
 2. 启动魔兽、进入地图，使用WFE，并注入。
 3. 运行 `Desktop\War3DeathSettlement.exe` 查看本机 SQLite 数据。
+
+![安装并开启附加库](安装并开启附加库.png)
 
 更新 `UDamageWatcher.dll` 后重启魔兽。
 

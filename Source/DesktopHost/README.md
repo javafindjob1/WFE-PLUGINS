@@ -26,6 +26,19 @@ cd <DeathSettlement>
 3. 以框架依赖方式发布桌面程序，并把 app 相对 .NET 运行时复制到 `runtime\`。
 4. 将发布包写入仓库根目录 `..\release\`。
 
+### 单文件发布（部署到 WFE 根目录）
+
+```powershell
+dotnet publish Source\DesktopHost\War3DeathSettlement.Desktop.csproj `
+  -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `
+  -o Source\publish_single
+```
+
+`IncludeNativeLibrariesForSelfExtract=true` 已固定在 csproj：发布目录应只有 EXE
+（以及可忽略的 `*.xml` 文档），**不能**再出现外部 `WebView2Loader.dll`。出现外部 loader
+说明属性没生效，单独分发 EXE 会报 `WebView2 初始化失败… Dll was not found.`
+（见 问题.md P191）。分发时只取 EXE，部署到 WFE 根目录。
+
 ## 桌面命令
 
 当前支持：
@@ -53,6 +66,7 @@ Desktop\
   War3DeathSettlement.dll           应用与内嵌 Vue 页面
   War3DeathSettlement.deps.json
   War3DeathSettlement.runtimeconfig.json
+  WebView2Loader.dll                 WebView2 原生加载器（必须在根目录，不能删）
   webview2\                          WebView2 包程序集（由 AssemblyProbe 从子目录加载）
     Microsoft.Web.WebView2.Core.dll
     Microsoft.Web.WebView2.WinForms.dll
@@ -61,7 +75,7 @@ Desktop\
     host\fxr\<版本>\hostfxr.dll     app 相对 .NET 宿主
     shared\Microsoft.NETCore.App\<版本>\
     shared\Microsoft.WindowsDesktop.App\<版本>\
-  runtimes\win-x64\native\WebView2Loader.dll
+  runtimes\win-x64\native\WebView2Loader.dll   发布产物副本，实际加载根目录那份
 Game\
   WFE-Libraries\
     UDamageWatcher.dll

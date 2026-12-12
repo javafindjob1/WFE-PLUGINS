@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import DeathPanel from './components/DeathPanel.vue'
 import EventsPanel from './components/EventsPanel.vue'
 import UnitsPanel from './components/UnitsPanel.vue'
@@ -8,6 +8,7 @@ import {
   localizeServerText,
   setLanguage,
   t,
+  type MessageKey,
 } from './i18n'
 import { setSkin } from './skin'
 import { useSnapshot } from './useSnapshot'
@@ -62,14 +63,39 @@ const settingsOpen = ref(false)
 const settingsDraftShowInGameDeathSummary = ref(true)
 const settingsDraftLanguage = ref<AppLanguage>('CN')
 const settingsDraftSkin = ref<AppSkin>('ember')
+const settingsDraftDebugEnabled = ref(false)
 const settingsDraftDebugLog = ref(false)
 const settingsDraftModelEnabled = ref(true)
+const settingsDraftSummaryNameMode = ref<'player' | 'hero'>('player')
 const settingsDraftModelSelftest = ref(false)
 const settingsDraftModelPanelTest = ref(false)
 const settingsDraftMapScan = ref(false)
 const settingsDraftHookModel = ref(false)
 const settingsDraftEngineProbe = ref(false)
-const settingsDraftModelCam = ref('')
+
+type HotkeyField = 'tilde' | 'record' | 'cancel' | 'query' | 'selftest'
+const hotkeyDefaults: Record<HotkeyField, string> = {
+  tilde: '~',
+  record: 'ctrl+alt+r',
+  cancel: 'ctrl+alt+s',
+  query: 'ctrl+alt+q',
+  selftest: 'ctrl+alt+m',
+}
+const hotkeyRows: Array<{ field: HotkeyField; labelKey: MessageKey; hintKey: MessageKey }> = [
+  { field: 'tilde', labelKey: 'settings.hotkeyTilde', hintKey: 'settings.hotkeyTildeHint' },
+  { field: 'record', labelKey: 'settings.hotkeyRecord', hintKey: 'settings.hotkeyRecordHint' },
+  { field: 'cancel', labelKey: 'settings.hotkeyCancel', hintKey: 'settings.hotkeyCancelHint' },
+  { field: 'query', labelKey: 'settings.hotkeyQuery', hintKey: 'settings.hotkeyQueryHint' },
+  { field: 'selftest', labelKey: 'settings.hotkeySelftest', hintKey: 'settings.hotkeySelftestHint' },
+]
+const settingsDraftHotkeys = reactive<Record<HotkeyField, string>>({
+  tilde: '~',
+  record: 'ctrl+alt+r',
+  cancel: 'ctrl+alt+s',
+  query: 'ctrl+alt+q',
+  selftest: 'ctrl+alt+m',
+})
+const capturingHotkey = ref<HotkeyField | ''>('')
 
 const desktop = computed(() => snapshot.value.desktop)
 const statusText = computed(() =>
@@ -84,23 +110,48 @@ watch(settings, value => {
   settingsDraftShowInGameDeathSummary.value = value.showInGameDeathSummary
   settingsDraftLanguage.value = value.language
   settingsDraftSkin.value = value.skin
+  settingsDraftDebugEnabled.value = value.debugEnabled ?? false
   settingsDraftDebugLog.value = value.debugLog ?? false
   settingsDraftModelEnabled.value = value.modelEnabled ?? true
+  settingsDraftSummaryNameMode.value = value.summaryNameMode === 'hero' ? 'hero' : 'player'
   settingsDraftModelSelftest.value = value.modelSelftest ?? false
   settingsDraftModelPanelTest.value = value.modelPanelTest ?? false
   settingsDraftMapScan.value = value.mapScan ?? false
   settingsDraftHookModel.value = value.hookModel ?? false
   settingsDraftEngineProbe.value = value.engineProbe ?? false
-  settingsDraftModelCam.value = value.modelCam ?? settingsDraftModelCam.value
+  settingsDraftHotkeys.tilde = value.hotkeyTilde ?? hotkeyDefaults.tilde
+  settingsDraftHotkeys.record = value.hotkeyRecord ?? hotkeyDefaults.record
+  settingsDraftHotkeys.cancel = value.hotkeyCancel ?? hotkeyDefaults.cancel
+  settingsDraftHotkeys.query = value.hotkeyQuery ?? hotkeyDefaults.query
+  settingsDraftHotkeys.selftest = value.hotkeySelftest ?? hotkeyDefaults.selftest
   setLanguage(value.language)
   setSkin(value.skin)
 })
 
+const autoSaveHint = ref('')
+let autoSaveTimer: number | undefined
+
 watch(settingsSaved, saved => {
   if (!saved) return
-  settingsOpen.value = false
   settingsSaved.value = false
+  autoSaveHint.value = '已保存'
+  if (autoSaveTimer) {
+    window.clearTimeout(autoSaveTimer)
+    autoSaveTimer = undefined
+  }
+  window.setTimeout(() => {
+    autoSaveHint.value = ''
+  }, 1500)
 })
+
+function scheduleAutoSave() {
+  if (settingsLoading.value) return
+  if (autoSaveTimer) window.clearTimeout(autoSaveTimer)
+  autoSaveTimer = window.setTimeout(() => {
+    autoSaveTimer = undefined
+    applySettings()
+  }, 250)
+}
 
 function openHistory() {
   historyOpen.value = true
@@ -112,18 +163,107 @@ function openSettings() {
   settingsDraftShowInGameDeathSummary.value = settings.value?.showInGameDeathSummary ?? true
   settingsDraftLanguage.value = settings.value?.language ?? currentLanguage.value
   settingsDraftSkin.value = settings.value?.skin ?? 'ember'
+  settingsDraftDebugEnabled.value = settings.value?.debugEnabled ?? false
   settingsDraftDebugLog.value = settings.value?.debugLog ?? false
   settingsDraftModelEnabled.value = settings.value?.modelEnabled ?? true
+  settingsDraftSummaryNameMode.value = settings.value?.summaryNameMode === 'hero' ? 'hero' : 'player'
   settingsDraftModelSelftest.value = settings.value?.modelSelftest ?? false
   settingsDraftModelPanelTest.value = settings.value?.modelPanelTest ?? false
   settingsDraftMapScan.value = settings.value?.mapScan ?? false
   settingsDraftHookModel.value = settings.value?.hookModel ?? false
   settingsDraftEngineProbe.value = settings.value?.engineProbe ?? false
-  settingsDraftModelCam.value = settings.value?.modelCam ?? settingsDraftModelCam.value
+  settingsDraftHotkeys.tilde = settings.value?.hotkeyTilde ?? hotkeyDefaults.tilde
+  settingsDraftHotkeys.record = settings.value?.hotkeyRecord ?? hotkeyDefaults.record
+  settingsDraftHotkeys.cancel = settings.value?.hotkeyCancel ?? hotkeyDefaults.cancel
+  settingsDraftHotkeys.query = settings.value?.hotkeyQuery ?? hotkeyDefaults.query
+  settingsDraftHotkeys.selftest = settings.value?.hotkeySelftest ?? hotkeyDefaults.selftest
   requestSettings()
 }
 
+function displayHotkey(value: string): string {
+  if (!value) return t('settings.hotkeyUnset')
+  return value
+    .split('+')
+    .map(part => {
+      const p = part.toLowerCase()
+      if (p === 'ctrl' || p === 'control') return 'Ctrl'
+      if (p === 'alt') return 'Alt'
+      if (p === 'shift') return 'Shift'
+      if (p === 'win' || p === 'meta') return 'Win'
+      if (p.length === 1) return p.toUpperCase()
+      return p
+    })
+    .join('+')
+}
+
+function hotkeyFromEvent(e: KeyboardEvent): string {
+  const parts: string[] = []
+  if (e.ctrlKey) parts.push('ctrl')
+  if (e.altKey) parts.push('alt')
+  if (e.shiftKey && e.code !== 'Backquote') parts.push('shift')
+  if (e.metaKey) parts.push('win')
+
+  let key = ''
+  if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3).toLowerCase()
+  else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5)
+  else if (/^Numpad[0-9]$/.test(e.code)) key = 'numpad' + e.code.slice(6)
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.code)) key = e.code.toLowerCase()
+  else {
+    const codes: Record<string, string> = {
+      Backquote: '~', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+      Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\',
+      Space: 'space', Tab: 'tab',
+      NumpadAdd: 'numpadadd', NumpadSubtract: 'numpadsubtract',
+      NumpadMultiply: 'numpadmultiply', NumpadDivide: 'numpaddivide',
+    }
+    key = codes[e.code] ?? ''
+  }
+  if (!key) return ''
+  parts.push(key)
+  return parts.join('+')
+}
+
+function stopHotkeyCapture() {
+  if (!capturingHotkey.value) return
+  window.removeEventListener('keydown', onHotkeyCapture, true)
+  capturingHotkey.value = ''
+}
+
+function onHotkeyCapture(e: KeyboardEvent) {
+  if (!capturingHotkey.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.key === 'Escape') {
+    stopHotkeyCapture()
+    return
+  }
+  if (e.code === 'Backspace' || e.code === 'Delete') {
+    resetHotkey(capturingHotkey.value)
+    stopHotkeyCapture()
+    return
+  }
+  if (e.key === 'Control' || e.key === 'Alt' || e.key === 'Shift' || e.key === 'Meta') return
+  const combo = hotkeyFromEvent(e)
+  if (!combo) return
+  settingsDraftHotkeys[capturingHotkey.value] = combo
+  stopHotkeyCapture()
+  scheduleAutoSave()
+}
+
+function captureHotkey(field: HotkeyField) {
+  if (settingsLoading.value || settingsSaving.value) return
+  stopHotkeyCapture()
+  capturingHotkey.value = field
+  window.addEventListener('keydown', onHotkeyCapture, true)
+}
+
+function resetHotkey(field: HotkeyField) {
+  settingsDraftHotkeys[field] = hotkeyDefaults[field]
+  scheduleAutoSave()
+}
+
 function closeSettings() {
+  stopHotkeyCapture()
   if (!settingsSaving.value) settingsOpen.value = false
 }
 
@@ -133,6 +273,7 @@ function applySettings() {
     settingsDraftLanguage.value,
     settingsDraftSkin.value,
     {
+      debugEnabled: settingsDraftDebugEnabled.value,
       debugLog: settingsDraftDebugLog.value,
       modelEnabled: settingsDraftModelEnabled.value,
       modelSelftest: settingsDraftModelSelftest.value,
@@ -140,7 +281,12 @@ function applySettings() {
       mapScan: settingsDraftMapScan.value,
       hookModel: settingsDraftHookModel.value,
       engineProbe: settingsDraftEngineProbe.value,
-      modelCam: settingsDraftModelCam.value,
+      hotkeyTilde: settingsDraftHotkeys.tilde,
+      hotkeyRecord: settingsDraftHotkeys.record,
+      hotkeyCancel: settingsDraftHotkeys.cancel,
+      hotkeyQuery: settingsDraftHotkeys.query,
+      hotkeySelftest: settingsDraftHotkeys.selftest,
+      summaryNameMode: settingsDraftSummaryNameMode.value,
     },
   )
 }
@@ -409,6 +555,7 @@ function loadSettlementPage(request: {
           <select
             v-model="settingsDraftLanguage"
             :disabled="settingsLoading || settingsSaving"
+            @change="scheduleAutoSave"
           >
             <option value="EN">English</option>
             <option value="RU">Русский</option>
@@ -429,6 +576,7 @@ function loadSettlementPage(request: {
           <select
             v-model="settingsDraftSkin"
             :disabled="settingsLoading || settingsSaving"
+            @change="scheduleAutoSave"
           >
             <option value="ember">{{ t('skin.ember') }}</option>
             <option value="frost">{{ t('skin.frost') }}</option>
@@ -437,99 +585,127 @@ function loadSettlementPage(request: {
           </select>
         </label>
 
-        <label class="settings-toggle-row">
-          <span class="settings-copy">
-            <strong>{{ t('settings.showSummary') }}</strong>
-            <small>{{ t('settings.showSummaryDescription') }}</small>
-          </span>
-          <input
-            v-model="settingsDraftShowInGameDeathSummary"
-            type="checkbox"
-            :disabled="settingsLoading || settingsSaving"
-          />
-          <span class="settings-switch" aria-hidden="true"><i /></span>
-        </label>
-
-
-        <label class="settings-toggle-row">
-          <span class="settings-copy">
-            <strong>调试日志</strong>
-            <small>开启后写 %TEMP%\war3ddh-debug.log（配置键 debug_log）。</small>
-          </span>
-          <input type="checkbox" v-model="settingsDraftDebugLog" :disabled="settingsLoading || settingsSaving" />
-          <span class="settings-switch" aria-hidden="true"><i /></span>
-        </label>
-
         <div class="settings-model">
-          <strong>阵亡总结头像</strong>
-          <small>选择 2D 类型图标或 3D 模型；3D 直接读取内存中的模型相机，2D 不创建模型帧。</small>
-          <div class="settings-avatar-row">
-            <label>
-              <input type="radio" :value="false" v-model="settingsDraftModelEnabled"
-                     :disabled="settingsLoading || settingsSaving" />
-              <span>2D 图标</span>
-            </label>
-            <label>
-              <input type="radio" :value="true" v-model="settingsDraftModelEnabled"
-                     :disabled="settingsLoading || settingsSaving" />
-              <span>3D 模型</span>
-            </label>
-          </div>
-          <label class="settings-field">
-            <span>相机（7 个数：srcx srcy srcz tgtx tgty tgtz size；仅 3D）</span>
-            <input v-model="settingsDraftModelCam" type="text" spellcheck="false"
-                   :disabled="settingsLoading || settingsSaving || !settingsDraftModelEnabled"
-                   placeholder="留空 = 内存模型相机" />
+          <strong>{{ t('settings.summarySection') }}</strong>
+          <small>{{ t('settings.showSummaryDescription') }}</small>
+          <label class="settings-toggle-row">
+            <span class="settings-copy">
+              <strong>{{ t('settings.showSummary') }}</strong>
+            </span>
+            <input
+              v-model="settingsDraftShowInGameDeathSummary"
+              type="checkbox"
+              :disabled="settingsLoading || settingsSaving"
+              @change="scheduleAutoSave"
+            />
+            <span class="settings-switch" aria-hidden="true"><i /></span>
           </label>
+          <template v-if="settingsDraftShowInGameDeathSummary">
+            <div class="settings-avatar-row">
+              <label>
+                <input type="radio" :value="false" v-model="settingsDraftModelEnabled"
+                       :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+                <span>{{ t('settings.avatar2d') }}</span>
+              </label>
+              <label>
+                <input type="radio" :value="true" v-model="settingsDraftModelEnabled"
+                       :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+                <span>{{ t('settings.avatar3d') }}</span>
+              </label>
+            </div>
+            <small>{{ t('settings.avatarDescription') }}</small>
+          </template>
         </div>
 
         <div class="settings-model">
-          <strong>调试开关</strong>
-          <small>全部存 app_settings，改完按两下 ~ 或重启游戏生效。</small>
+          <strong>{{ t('settings.dpsSection') }}</strong>
+          <small>{{ t('settings.summaryNameModeHint') }}</small>
+          <div class="settings-avatar-row">
+            <label>
+              <input type="radio" value="player" v-model="settingsDraftSummaryNameMode"
+                     :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span>{{ t('settings.summaryNamePlayer') }}</span>
+            </label>
+            <label>
+              <input type="radio" value="hero" v-model="settingsDraftSummaryNameMode"
+                     :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span>{{ t('settings.summaryNameHero') }}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-model">
+          <strong>{{ t('settings.debugSection') }}</strong>
+          <small>{{ t('settings.debugDescription') }}</small>
           <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>模型自检</strong><small>model_selftest</small></span>
-            <input type="checkbox" v-model="settingsDraftModelSelftest" :disabled="settingsLoading || settingsSaving" />
+            <span class="settings-copy"><strong>{{ t('settings.debugEnabled') }}</strong><small>debug_enabled</small></span>
+            <input type="checkbox" v-model="settingsDraftDebugEnabled" :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
             <span class="settings-switch" aria-hidden="true"><i /></span>
           </label>
-          <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>模型面板自检</strong><small>model2_panel_test</small></span>
-            <input type="checkbox" v-model="settingsDraftModelPanelTest" :disabled="settingsLoading || settingsSaving" />
-            <span class="settings-switch" aria-hidden="true"><i /></span>
-          </label>
-          <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>地图扫描</strong><small>map_scan</small></span>
-            <input type="checkbox" v-model="settingsDraftMapScan" :disabled="settingsLoading || settingsSaving" />
-            <span class="settings-switch" aria-hidden="true"><i /></span>
-          </label>
-          <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>模型钩子调试</strong><small>hook_model</small></span>
-            <input type="checkbox" v-model="settingsDraftHookModel" :disabled="settingsLoading || settingsSaving" />
-            <span class="settings-switch" aria-hidden="true"><i /></span>
-          </label>
-          <label class="settings-toggle-row">
-            <span class="settings-copy"><strong>引擎伤害探针</strong><small>engine_probe</small></span>
-            <input type="checkbox" v-model="settingsDraftEngineProbe" :disabled="settingsLoading || settingsSaving" />
-            <span class="settings-switch" aria-hidden="true"><i /></span>
-          </label>
+          <template v-if="settingsDraftDebugEnabled">
+            <label class="settings-toggle-row">
+              <span class="settings-copy"><strong>{{ t('settings.debugLog') }}</strong><small>{{ t('settings.debugLogHint') }}</small></span>
+              <input type="checkbox" v-model="settingsDraftDebugLog" :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span class="settings-switch" aria-hidden="true"><i /></span>
+            </label>
+            <label class="settings-toggle-row">
+              <span class="settings-copy"><strong>{{ t('settings.modelSelftest') }}</strong><small>model_selftest</small></span>
+              <input type="checkbox" v-model="settingsDraftModelSelftest" :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span class="settings-switch" aria-hidden="true"><i /></span>
+            </label>
+            <label class="settings-toggle-row">
+              <span class="settings-copy"><strong>{{ t('settings.modelPanelTest') }}</strong><small>model2_panel_test</small></span>
+              <input type="checkbox" v-model="settingsDraftModelPanelTest" :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span class="settings-switch" aria-hidden="true"><i /></span>
+            </label>
+            <label class="settings-toggle-row">
+              <span class="settings-copy"><strong>{{ t('settings.mapScan') }}</strong><small>map_scan</small></span>
+              <input type="checkbox" v-model="settingsDraftMapScan" :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span class="settings-switch" aria-hidden="true"><i /></span>
+            </label>
+            <label class="settings-toggle-row">
+              <span class="settings-copy"><strong>{{ t('settings.hookModel') }}</strong><small>hook_model</small></span>
+              <input type="checkbox" v-model="settingsDraftHookModel" :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span class="settings-switch" aria-hidden="true"><i /></span>
+            </label>
+            <label class="settings-toggle-row">
+              <span class="settings-copy"><strong>{{ t('settings.engineProbe') }}</strong><small>engine_probe</small></span>
+              <input type="checkbox" v-model="settingsDraftEngineProbe" :disabled="settingsLoading || settingsSaving" @change="scheduleAutoSave" />
+              <span class="settings-switch" aria-hidden="true"><i /></span>
+            </label>
+          </template>
+        </div>
+
+        <div class="settings-model">
+          <strong>{{ t('settings.hotkeysSection') }}</strong>
+          <div v-for="row in hotkeyRows" :key="row.field" class="settings-hotkey-row">
+            <span class="settings-copy">
+              <strong>{{ t(row.labelKey) }}</strong>
+              <small>{{ t(row.hintKey) }}</small>
+            </span>
+            <button
+              type="button"
+              class="settings-hotkey-button"
+              :disabled="settingsLoading || settingsSaving"
+              @click="captureHotkey(row.field)"
+            >
+              {{ capturingHotkey === row.field ? t('settings.hotkeyCapture') : displayHotkey(settingsDraftHotkeys[row.field]) }}
+            </button>
+            <button
+              type="button"
+              class="settings-hotkey-reset"
+              :disabled="settingsLoading || settingsSaving"
+              @click="resetHotkey(row.field)"
+            >
+              {{ t('settings.hotkeyDefault') }}
+            </button>
+          </div>
         </div>
 
         <p v-if="settingsLoading" class="settings-feedback">{{ t('settings.loading') }}</p>
         <p v-if="settingsError" class="settings-feedback error">{{ settingsError }}</p>
       </div>
 
-      <footer class="settings-actions">
-        <button type="button" :disabled="settingsSaving" @click="closeSettings">
-          {{ t('settings.cancel') }}
-        </button>
-        <button
-          type="button"
-          class="primary"
-          :disabled="settingsLoading || settingsSaving"
-          @click="applySettings"
-        >
-          {{ t(settingsSaving ? 'settings.saving' : 'settings.save') }}
-        </button>
-      </footer>
     </section>
   </main>
 </template>

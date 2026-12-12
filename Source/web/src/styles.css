@@ -1465,6 +1465,16 @@ button {
   cursor: wait;
 }
 
+.settings-actions-auto {
+  justify-content: flex-end;
+}
+
+.settings-autosave {
+  color: #8f8778;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
 .drawer-heading {
   display: flex;
   align-items: center;
@@ -1895,6 +1905,48 @@ html[data-skin] ::-webkit-scrollbar-thumb {
 .settings-field > input:focus-visible {
   border-color: rgba(226, 184, 90, 0.58);
   outline: none;
+}
+
+.settings-hotkey-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(204, 170, 94, 0.1);
+}
+
+.settings-hotkey-row:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.settings-hotkey-button,
+.settings-hotkey-reset {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(202, 177, 118, 0.28);
+  border-radius: 4px;
+  color: #e5d7b8;
+  background: #23241e;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.settings-hotkey-button {
+  min-width: 120px;
+}
+
+.settings-hotkey-button:hover,
+.settings-hotkey-reset:hover {
+  border-color: rgba(226, 184, 90, 0.58);
+}
+
+.settings-hotkey-button:disabled,
+.settings-hotkey-reset:disabled {
+  opacity: 0.45;
+  cursor: wait;
 }
 
 

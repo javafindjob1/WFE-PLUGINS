@@ -75,6 +75,18 @@ static int g_ddhSummaryThemeIndex = -1;
 static uint32_t g_ddhSummaryBars[DDH_SUMMARY_CHART_BAR_MAX];
 static char g_ddhSummaryBarTex[DDH_SUMMARY_CHART_BAR_MAX][64];
 static uint32_t g_ddhSummaryTexts[DDH_SUMMARY_CHART_TEXT_MAX];
+
+/* ---- 单位图标 hover：记录本次渲染的图标矩形和单位名，鼠标移动时显示金色名称 ---- */
+#define DDH_SUMMARY_HOVER_MAX 16
+#define DDH_SUMMARY_HOVER_TEXT_SLOT 63
+typedef struct
+{
+    float x0, y0, x1, y1;
+    char name[64];
+} DdhSummaryHoverEntry;
+static DdhSummaryHoverEntry g_ddhSummaryHover[DDH_SUMMARY_HOVER_MAX];
+static int g_ddhSummaryHoverCount = 0;
+static int g_ddhSummaryHoverHit = -1;
 /* ---- KKWE 阵亡总结 3D 击杀者模型（可选增强，默认关闭） ----
    唯一链路：DzCreateFrameByTagName("MODEL", ...) -> SetPoint/SetSize/Show -> SetModel2 */
 #ifndef DDH_CHART_3D_ENABLED
@@ -102,7 +114,7 @@ static int            g_ddhModel2TexTheme    = -1;
 static float          g_ddhModel2BaseCamSrc[3] = { 0.0f, 0.0f, 0.0f };
 static float          g_ddhModel2BaseCamTgt[3] = { 0.0f, 0.0f, 0.0f };
 static int            g_ddhModel2CamZoomState  = -1;
-#define DDH_MODEL2_COLLAPSED_ZOOM 4.0f
+#define DDH_MODEL2_COLLAPSED_ZOOM 1.0f   /* 不放大：用模型自带 CAMS 原样取景 */
 
 /* 相机配置也放 SQLite：键 model_cam，值是一行 7 个数
    "srcx srcy srcz tgtx tgty tgtz size"（和原来的 ddh_model_cam.txt 格式一致）。 */
@@ -502,8 +514,6 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             }
         }
     }
-    /* 缩版高度增加 60%：模型框高度同比放大，宽度保持不变。 */
-    if (g_ddhSummaryCollapsed) ph *= 1.6f;
     float cx = x + pw * 0.5f;
     float cy = y - ph * 0.5f;
     float dx = cx - 0.4f;
@@ -1234,6 +1244,80 @@ static float DdhSummaryTextWidth(const char* text, float height)
     return units * height;
 }
 
+static void DdhSummaryHoverHide(void)
+{
+    g_ddhSummaryHoverHit = -1;
+    if (g_ddhSummaryTexts[DDH_SUMMARY_HOVER_TEXT_SLOT])
+        DdhSummaryFrameShow(g_ddhSummaryTexts[DDH_SUMMARY_HOVER_TEXT_SLOT], 0);
+}
+
+static void DdhSummaryHoverReset(void)
+{
+    g_ddhSummaryHoverCount = 0;
+    DdhSummaryHoverHide();
+}
+
+static void DdhSummaryHoverAdd(const char* name, float x, float yTop, float w, float h)
+{
+    if (!name || !name[0] || g_ddhSummaryHoverCount >= DDH_SUMMARY_HOVER_MAX) return;
+    DdhSummaryHoverEntry* e = &g_ddhSummaryHover[g_ddhSummaryHoverCount++];
+    e->x0 = x;
+    e->x1 = x + w;
+    e->y0 = yTop;
+    e->y1 = yTop - h;
+    strncpy_s(e->name, sizeof(e->name), name, _TRUNCATE);
+}
+
+static void DdhSummaryHoverUpdate(int px, int py)
+{
+    if (!InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0))
+    {
+        DdhSummaryHoverHide();
+        return;
+    }
+    RECT rc = { 0, 0, 0, 0 };
+    if (!g_gameWnd || !GetClientRect(g_gameWnd, &rc))
+    {
+        DdhSummaryHoverHide();
+        return;
+    }
+    const int cw = rc.right - rc.left;
+    const int ch = rc.bottom - rc.top;
+    if (cw <= 0 || ch <= 0)
+    {
+        DdhSummaryHoverHide();
+        return;
+    }
+
+    const float u = (float)px / ((float)cw * 1.25f);
+    const float v = -(float)py * 0.6f / (float)ch;
+    int hit = -1;
+    for (int i = 0; i < g_ddhSummaryHoverCount; ++i)
+    {
+        const DdhSummaryHoverEntry* e = &g_ddhSummaryHover[i];
+        if (u >= e->x0 && u <= e->x1 && v <= e->y0 && v >= e->y1)
+            hit = i;
+    }
+    if (hit < 0)
+    {
+        DdhSummaryHoverHide();
+        return;
+    }
+    if (hit == g_ddhSummaryHoverHit) return;
+
+    g_ddhSummaryHoverHit = hit;
+    const float height = g_ddhSummaryFont * 0.72f;
+    const float width = DdhSummaryTextWidth(g_ddhSummaryHover[hit].name, height);
+    float tx = u + 0.006f;
+    float ty = v + 0.006f;
+    if (tx + width > 0.793f) tx = u - width - 0.006f;
+    if (tx < 0.004f) tx = 0.004f;
+    if (ty > -0.004f) ty = -0.004f;
+    if (ty - height < -0.596f) ty = -0.596f + height;
+    DdhSummaryText(DDH_SUMMARY_HOVER_TEXT_SLOT, g_ddhSummaryHover[hit].name,
+                   tx, ty, height, 0xFFFFD080u);
+}
+
 static void DdhSummaryTextRightTo(int slot, const char* text, float rightX, float y,
                                   float height, uint32_t color)
 {
@@ -1530,7 +1614,9 @@ static void DdhSummaryWindowText(char* out, size_t cap)
 
 static void DdhSummaryApplyLayout(void)
 {
-    const float fullW = DdhModel2Active() ? 0.38f : 0.34f;
+    /* 展开版已不再显示 3D 模型，宽度不再需要为 3D 额外加宽；
+       2D/3D 模式统一 0.34，右边缘仍固定，缩版位置不变。 */
+    const float fullW = 0.34f;
     const float fullH = 0.32f;
     g_ddhSummaryCollapsed = g_ddhSummaryCollapsed ? 1 : 0;
     g_ddhSummaryW = g_ddhSummaryCollapsed ? 0.082f : fullW;
@@ -1545,6 +1631,73 @@ static void DdhSummaryApplyLayout(void)
     if (y - g_ddhSummaryH < -0.595f) y = -0.595f + g_ddhSummaryH;
     g_ddhSummaryX = x;
     g_ddhSummaryY = y;
+}
+
+/* 临时探针：对比普通背景帧与原生 AllianceBackdrop 帧的内存，定位 BackdropBackgroundInsets 字段。 */
+static void DdhSummaryBgProbeDump(const char* tag, uint32_t frame)
+{
+    if (!frame) return;
+    char line[512];
+    for (int chunk = 0; chunk < 2; ++chunk)
+    {
+        const int lo = 0x160 + chunk * 0x70;
+        const int hi = lo + 0x70;
+        int n = 0;
+        n += sprintf_s(line + n, sizeof(line) - n, "BgProbe[%s] %03X:", tag, lo);
+        for (int off = lo; off < hi; off += 4)
+        {
+            uint32_t v = 0;
+            PeekU32(frame + (uint32_t)off, &v);
+            n += sprintf_s(line + n, sizeof(line) - n, " %03X=%08X", off, v);
+            if (n > (int)sizeof(line) - 16) break;
+        }
+        LogLine("%s", line);
+    }
+    int m = 0;
+    m += sprintf_s(line + m, sizeof(line) - m, "BgProbeF[%s]:", tag);
+    for (int off = 0x1A0; off <= 0x210; off += 4)
+    {
+        uint32_t v = 0;
+        float f = 0.0f;
+        if (PeekU32(frame + (uint32_t)off, &v)) memcpy(&f, &v, sizeof(f));
+        m += sprintf_s(line + m, sizeof(line) - m, " %03X=%.4f", off, f);
+        if (m > (int)sizeof(line) - 24) break;
+    }
+    LogLine("%s", line);
+}
+
+static void DdhSummaryBgProbe(uint32_t ui, uint32_t plainFrame)
+{
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    DdhModel2Init();
+    DdhModel2LoadToc();
+    DdhSummaryBgProbeDump("plain", plainFrame);
+
+    /* 引擎 GetFrameByName：native 表格按字符串哈希查找；尝试拿原生联盟面板背景帧。 */
+    if (g_modBase)
+    {
+        typedef uint32_t (__fastcall* fn_getframe_t)(const char*, uint32_t, uint32_t, uint32_t*);
+        const fn_getframe_t fn = (fn_getframe_t)(uintptr_t)(g_modBase + 0x9F000u);
+        const char* names[] = { "AllianceBackdrop", "AllianceDialog", "EscMenuBackdrop" };
+        for (int i = 0; i < 3; ++i)
+        {
+            uint32_t entry = 0, out = 0, frame = 0;
+            const uint32_t hash = Wc3StringHash(names[i]);
+            __try { entry = fn(names[i], hash, 0u, &out); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { entry = 0; }
+            if (entry >= 0x10000u && entry < 0x7FFFFFFFu)
+            {
+                __try { frame = *(uint32_t*)(uintptr_t)(entry + 0x18u); }
+                __except (EXCEPTION_EXECUTE_HANDLER) { frame = 0; }
+            }
+            LogLine("BgProbe[find]: name=%s hash=%08X entry=0x%X frame=0x%X",
+                    names[i], hash, entry, frame);
+            if (frame >= 0x10000u && frame < 0x7FFFFFFFu)
+                DdhSummaryBgProbeDump(names[i], frame);
+        }
+    }
 }
 
 static void DdhSummaryChartRenderCollapsed(void)
@@ -1576,15 +1729,28 @@ static void DdhSummaryChartRenderCollapsed(void)
     else
     {
         DdhModel2Hide();
+        /* 2D 图标按“像素正方形”显示：UI 的 x/y 按窗口宽高独立缩放，
+           同样 UI 尺寸在宽屏上会被横向拉宽。这里沿用原槽位宽度 0.046，
+           按窗口比例换算高度，保持命令按钮图标的原始正方形比例。 */
+        float iconW = 0.046f;
+        float aspect = 4.0f / 3.0f;
+        RECT rc = { 0, 0, 0, 0 };
+        if (g_gameWnd && GetClientRect(g_gameWnd, &rc) && rc.right > 0 && rc.bottom > 0)
+            aspect = (float)rc.right / (float)rc.bottom;
+        const float iconH = iconW * 0.75f * aspect;
+        const float slotH = 0.098f;
+        const float iconY = g_ddhSummaryY - 0.008f - (slotH - iconH) * 0.5f;
         DdhSummaryIconBordered(11, g_ddhSummaryChart.fatalCode,
-            g_ddhSummaryX + 0.018f, g_ddhSummaryY - 0.008f, 0.046f, 0.098f);
+            g_ddhSummaryX + 0.018f, iconY, iconW, iconH);
+        DdhSummaryHoverAdd(g_ddhSummaryChart.fatalName,
+                           g_ddhSummaryX + 0.018f, iconY, iconW, iconH);
     }
 
     const float left = g_ddhSummaryX + 0.014f;
     const float right = g_ddhSummaryX + g_ddhSummaryW - 0.014f;
     const float width = right > left ? right - left : 0.0f;
-    const float y0 = g_ddhSummaryY - 0.140f;
-    const float y1 = g_ddhSummaryY - 0.147f;
+    const float y0 = g_ddhSummaryY - 0.100f;
+    const float y1 = g_ddhSummaryY - 0.107f;
     float cursor = left;
     const float denominator = grand > 0.01f ? grand : 1.0f;
     for (int t = 0; t < DDH_SUMMARY_CHART_TYPES; ++t)
@@ -1682,6 +1848,7 @@ static void DdhSummaryChartRenderInner(void)
     memset(bucketType, 0, sizeof(bucketType));
     memset(sourceType, 0, sizeof(sourceType));
     DdhSummaryApplyLayout();
+    DdhSummaryHoverReset();
 
     uint32_t ui = DdhSummaryGetUi();
     if (!ui) return;
@@ -1715,10 +1882,35 @@ static void DdhSummaryChartRenderInner(void)
             __except (EXCEPTION_EXECUTE_HANDLER) { }
             g_ddhSummaryThemeIndex = theme;
         }
+        /* 字段实验：CBackdropFrame 的 backdrop 参数默认值：
+           +0x1B8 角大小默认 0.025，+0x1C0..+0x1CC 为 0（疑似背景内缩 4 个 float）。
+           按原生 AllianceBackdrop 的设置写入 CornerSize 0.048 / Insets 0.01，
+           让背景缩进边框。 */
+        if (g_ddhSummaryBg)
+        {
+            __try
+            {
+                float* q = (float*)(uintptr_t)g_ddhSummaryBg;
+                q[0x1B8 / 4] = 0.048f;
+                q[0x1BC / 4] = 0.008f;
+                q[0x1C0 / 4] = 0.008f;
+                q[0x1C4 / 4] = 0.008f;
+                q[0x1C8 / 4] = 0.008f;
+                q[0x1CC / 4] = 0.008f;
+                q[0x1D0 / 4] = 0.008f;
+                q[0x1D4 / 4] = 0.008f;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { }
+        }
+        /* 边框/背景向外扩大：左、上、下各 +0.012，右边贴屏幕边缘不动。 */
         DdhSummarySetRect(g_ddhSummaryBg,
-                          g_ddhSummaryX - 0.012f, g_ddhSummaryY + 0.012f,
-                          g_ddhSummaryX + g_ddhSummaryW, g_ddhSummaryY - g_ddhSummaryH);
+                          g_ddhSummaryX - 0.024f, g_ddhSummaryY + 0.024f,
+                          g_ddhSummaryX + g_ddhSummaryW, g_ddhSummaryY - g_ddhSummaryH - 0.012f);
         DdhSummaryFrameShow(g_ddhSummaryBg, 1);
+        {
+            static int probeDone = 0;
+            if (!probeDone) { probeDone = 1; DdhSummaryBgProbe(ui, g_ddhSummaryBg); }
+        }
     }
     /* Keep a stable stack: black tracks, colored fills, then text. If a
        zero-damage type first acquires a colored bar in a later render, the new
@@ -1758,6 +1950,8 @@ static void DdhSummaryChartRenderInner(void)
 
     DdhSummaryIcon(10, g_ddhSummaryChart.fatalCode,
         g_ddhSummaryX + 0.005f, g_ddhSummaryY + 0.001f, 0.026f, 0.032f);
+    DdhSummaryHoverAdd(g_ddhSummaryChart.fatalName,
+                       g_ddhSummaryX + 0.005f, g_ddhSummaryY + 0.001f, 0.026f, 0.032f);
     const int language = DdhSummaryLanguageId();
     DdhSummaryText(0, titles[language],
                    g_ddhSummaryX + 0.035f, g_ddhSummaryY,
@@ -1837,6 +2031,9 @@ static void DdhSummaryChartRenderInner(void)
         DdhSummaryIcon(k, g_ddhSummaryChart.source[source].code,
                        g_ddhSummaryX + 0.193f, rowY + 0.001f,
                        0.011f, 0.013f);
+        DdhSummaryHoverAdd(g_ddhSummaryChart.source[source].label,
+                           g_ddhSummaryX + 0.193f, rowY + 0.001f,
+                           0.011f, 0.013f);
         DdhSummaryFormatAmount(buffer, sizeof(buffer), sourceTotal[source]);
         DdhSummaryTextRightTo(20 + k, buffer, g_ddhSummaryX + 0.242f,
                               rowY + 0.0008f, g_ddhSummaryFont * 0.62f,
@@ -1892,9 +2089,10 @@ static void DdhSummaryChartRenderInner(void)
     const float base = g_ddhSummaryY - 0.262f;
     const float top = g_ddhSummaryY - 0.196f;
     const float maxHeight = top - base;
-    const float barWidth = 0.024f;
-    const float gap = 0.0092f;
-    const float startX = g_ddhSummaryX + 0.004f;
+    /* 柱状图整体右移到内容左边距，并略缩柱宽/间距，让最右 00:45 也收进边框内。 */
+    const float barWidth = 0.023f;
+    const float gap = 0.0084f;
+    const float startX = g_ddhSummaryX + 0.014f;
     const float maximum = g_ddhSummaryChart.maxTotal > 0.01f ? g_ddhSummaryChart.maxTotal : 1.0f;
     for (int i = 0; i < DDH_SUMMARY_CHART_SECONDS; ++i)
     {
@@ -1951,10 +2149,13 @@ static void DdhSummaryModelSync(void)
     const DWORD timingStart = GetTickCount();
     if (collapsed)
         g_ddhModel2Visible = DdhModel2Update(g_ddhSummaryChart.fatalCode,
-            g_ddhSummaryX - 0.004f, g_ddhSummaryY - 0.006f, 0.090f, 0.078f);
+            g_ddhSummaryX - 0.004f, g_ddhSummaryY - 0.006f, 0.090f, 0.0857f);
     else
-        g_ddhModel2Visible = DdhModel2Update(g_ddhSummaryChart.fatalCode,
-            g_ddhSummaryX + 0.318f, g_ddhSummaryY - 0.020f, 0.055f, 0.055f);
+    {
+        /* 展开面板不再显示 3D 模型，只保留标题区的 2D 类型图标。 */
+        g_ddhModel2Visible = 0;
+        DdhModel2Hide();
+    }
     const DWORD timingUpdate = GetTickCount();
     if (!g_ddhModel2Visible) DdhModel2Hide();
     const DWORD timingHide = GetTickCount();
@@ -2101,17 +2302,30 @@ static bool DdhSummaryChartToggleVisible(void)
     }
     if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0))
     {
+        /* 按 ~ 的行为：缩版 → 展开；展开 → 隐藏。 */
+        if (g_ddhSummaryCollapsed)
+        {
+            InterlockedExchange(&g_ddhSummaryCollapsed, 0);
+            DdhSummaryChartRender();
+            DdhSummaryModelSync();
+            InterlockedExchange(&g_ddhSummaryHideAt, (LONG)(GetTickCount() + 20000u));
+            LogLine("阵亡总结：按 ~ 展开");
+            return true;
+        }
         DdhSummaryChartHide();
+        LogLine("阵亡总结：按 ~ 隐藏");
         return true;
     }
     if (!g_ddhSummaryChart.valid)
         return false;
+    /* 隐藏状态下按 ~ 直接以展开版显示。 */
+    InterlockedExchange(&g_ddhSummaryCollapsed, 0);
     DdhSummaryChartRender();
     InterlockedExchange(&g_ddhSummaryShown, 1);
     DdhSummaryModelSync();
     InterlockedExchange(&g_ddhSummaryHideAt, (LONG)(GetTickCount() + 20000u));
     if (g_gameWnd) SetTimer(g_gameWnd, DDH_SUMMARY_CHART_TIMER, 500u, NULL);
-    LogLine("阵亡总结：按 ~ 重新显示");
+    LogLine("阵亡总结：按 ~ 展开显示");
     return true;
 }
 

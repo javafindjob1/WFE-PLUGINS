@@ -429,6 +429,7 @@ internal sealed class DesktopWindow : Form
                     JsonString(root, "language"),
                     JsonString(root, "skin"));
                 Runtime.SaveAdvancedSettings(
+                    JsonBool(root, "debugEnabled", fallback: false),
                     JsonBool(root, "debugLog", fallback: false),
                     JsonBool(root, "modelEnabled", fallback: true),
                     JsonBool(root, "modelSelftest", fallback: false),
@@ -436,7 +437,15 @@ internal sealed class DesktopWindow : Form
                     JsonBool(root, "mapScan", fallback: false),
                     JsonBool(root, "hookModel", fallback: false),
                     JsonBool(root, "engineProbe", fallback: false));
-                Runtime.SaveModelSettings(JsonString(root, "modelCam"));
+                Runtime.SaveHotkeySettings(
+                    JsonString(root, "hotkeyTilde"),
+                    JsonString(root, "hotkeyRecord"),
+                    JsonString(root, "hotkeyCancel"),
+                    JsonString(root, "hotkeyQuery"),
+                    JsonString(root, "hotkeySelftest"));
+                Runtime.SaveSummaryNameMode(JsonString(root, "summaryNameMode"));
+                /* 相机配置已从界面移除：保存时写空串，让 ddh 回到模型自带相机。 */
+                Runtime.SaveModelSettings("");
                 UpdateWindowTitle();
             }
             PostSettingsState(saved: action == "settings-save");
@@ -460,6 +469,7 @@ internal sealed class DesktopWindow : Form
                 showInGameDeathSummary = Runtime.ShowInGameDeathSummary,
                 language = Runtime.UiLanguage,
                 skin = Runtime.UiSkin,
+                debugEnabled = Runtime.DebugEnabled,
                 debugLog = Runtime.DebugLog,
                 modelEnabled = Runtime.ModelEnabled,
                 modelSelftest = Runtime.ModelSelftest,
@@ -467,7 +477,12 @@ internal sealed class DesktopWindow : Form
                 mapScan = Runtime.MapScan,
                 hookModel = Runtime.HookModel,
                 engineProbe = Runtime.EngineProbe,
-                modelCam = Runtime.ModelCam,
+                hotkeyTilde = Runtime.HotkeyTilde,
+                hotkeyRecord = Runtime.HotkeyRecord,
+                hotkeyCancel = Runtime.HotkeyCancel,
+                hotkeyQuery = Runtime.HotkeyQuery,
+                hotkeySelftest = Runtime.HotkeySelftest,
+                summaryNameMode = Runtime.SummaryNameMode,
             },
         });
     }

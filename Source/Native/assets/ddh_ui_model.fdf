@@ -40,3 +40,15 @@ Frame "BACKDROP" "DDHModelSlot" {
     Height 0.03,
     LayerStyle "IGNORETRACKEVENTS",
 }
+
+Frame "BACKDROP" "DDHSummaryBg" {
+    DecorateFileNames,
+    BackdropTileBackground,
+    BackdropBackground "EscMenuBackground",
+    BackdropCornerFlags "UL|UR|BL|BR|T|L|B|R",
+    BackdropCornerSize 0.048,
+    BackdropBackgroundSize 0.128,
+    BackdropBackgroundInsets 0.01 0.01 0.01 0.01,
+    BackdropEdgeFile "EscMenuBorder",
+    BackdropBlendAll,
+}

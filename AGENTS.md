@@ -39,7 +39,7 @@
 ### 发布目录
 仓库根目录 `release/`。发布包不得放入 `Source/release`。
 
-
+War3DeathSettlement.exe部署到WFE根目录
 
 ## 自动化测试工具
 
@@ -59,13 +59,7 @@ bin\YDWEConfig.exe -launchwar3 -loadfile <地图名>
 
 
 
-### 管理员权限
 
-如果需要提权
-
-```
-C:\Users\76769\Desktop\h026\work\elevated-input-bridge
-```
 
 
 

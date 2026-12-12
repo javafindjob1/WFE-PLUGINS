@@ -255,6 +255,20 @@ public sealed class Settings
     public const string ModelApiA4Key = "model_api_a4";
     public const string ModelTexIndexKey = "model_tex_index";
     public const string DebugLogKey = "debug_log";
+    public const string DebugEnabledKey = "debug_enabled";
+    public const string HotkeyTildeKey = "hotkey_tilde";
+    public const string HotkeyRecordKey = "hotkey_record";
+    public const string HotkeyCancelKey = "hotkey_cancel";
+    public const string HotkeyQueryKey = "hotkey_query";
+    public const string HotkeySelftestKey = "hotkey_selftest";
+    public const string SummaryNameModeKey = "summary_name_mode";
+
+    public const string DefaultSummaryNameMode = "player";
+    public const string DefaultHotkeyTilde = "~";
+    public const string DefaultHotkeyRecord = "ctrl+alt+r";
+    public const string DefaultHotkeyCancel = "ctrl+alt+s";
+    public const string DefaultHotkeyQuery = "ctrl+alt+q";
+    public const string DefaultHotkeySelftest = "ctrl+alt+m";
 
 
     /* 不再内置相机数值：空串表示“不覆盖”，由 ddh 用模型自带相机（model_cam_auto=1）。 */
@@ -314,9 +328,10 @@ public sealed class Settings
 
     /// <summary>保存高级/调试配置（全部写 app_settings）。</summary>
     public static void SaveAdvancedSettings(
-        bool debugLog, bool modelEnabled, bool modelSelftest,
+        bool debugEnabled, bool debugLog, bool modelEnabled, bool modelSelftest,
         bool panelTest, bool mapScan, bool hookModel, bool engineProbe)
     {
+        SaveAppSetting(DebugEnabledKey, debugEnabled ? "1" : "0");
         SaveAppSetting(DebugLogKey, debugLog ? "1" : "0");
         SaveAppSetting("model_enabled", modelEnabled ? "1" : "0");
         SaveAppSetting("model_selftest", modelSelftest ? "1" : "0");
@@ -324,6 +339,35 @@ public sealed class Settings
         SaveAppSetting("map_scan", mapScan ? "1" : "0");
         SaveAppSetting("hook_model", hookModel ? "1" : "0");
         SaveAppSetting("engine_probe", engineProbe ? "1" : "0");
+    }
+
+    public static string NormalizeHotkey(string value, string fallback)
+    {
+        string text = (value ?? "").Trim().ToLowerInvariant().Replace(" ", "");
+        return text.Length == 0 ? fallback : text;
+    }
+
+    /// <summary>保存改键配置（字符串格式如 "~" / "ctrl+alt+r"）。</summary>
+    public static void SaveHotkeySettings(
+        string tilde, string record, string cancel, string query, string selftest)
+    {
+        SaveAppSetting(HotkeyTildeKey, NormalizeHotkey(tilde, DefaultHotkeyTilde));
+        SaveAppSetting(HotkeyRecordKey, NormalizeHotkey(record, DefaultHotkeyRecord));
+        SaveAppSetting(HotkeyCancelKey, NormalizeHotkey(cancel, DefaultHotkeyCancel));
+        SaveAppSetting(HotkeyQueryKey, NormalizeHotkey(query, DefaultHotkeyQuery));
+        SaveAppSetting(HotkeySelftestKey, NormalizeHotkey(selftest, DefaultHotkeySelftest));
+    }
+
+    /// <summary>伤害总结名称来源：player=玩家昵称（默认），hero=玩家第一个英雄。</summary>
+    public static string NormalizeSummaryNameMode(string? value)
+    {
+        return string.Equals((value ?? "").Trim(), "hero", StringComparison.OrdinalIgnoreCase)
+            ? "hero" : DefaultSummaryNameMode;
+    }
+
+    public static void SaveSummaryNameMode(string mode)
+    {
+        SaveAppSetting(SummaryNameModeKey, NormalizeSummaryNameMode(mode));
     }
 
 

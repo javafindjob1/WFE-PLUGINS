@@ -27,9 +27,18 @@ internal sealed class DesktopRuntime : IDisposable
 
     // ---- 阵亡总结模型帧（与 ddh 原生模块共用 app_settings） ----
     private int _debugLog = Settings.LoadAppSettingInt(Settings.DebugLogKey, 0);
+    private bool _debugEnabled = Settings.LoadAppSettingInt(Settings.DebugEnabledKey, 0) != 0;
     private string _modelCam = Settings.LoadAppSettingText(Settings.ModelCamKey, "");
+    private string _hotkeyTilde = Settings.LoadAppSettingText(Settings.HotkeyTildeKey, Settings.DefaultHotkeyTilde);
+    private string _hotkeyRecord = Settings.LoadAppSettingText(Settings.HotkeyRecordKey, Settings.DefaultHotkeyRecord);
+    private string _hotkeyCancel = Settings.LoadAppSettingText(Settings.HotkeyCancelKey, Settings.DefaultHotkeyCancel);
+    private string _hotkeyQuery = Settings.LoadAppSettingText(Settings.HotkeyQueryKey, Settings.DefaultHotkeyQuery);
+    private string _hotkeySelftest = Settings.LoadAppSettingText(Settings.HotkeySelftestKey, Settings.DefaultHotkeySelftest);
+    private string _summaryNameMode = Settings.NormalizeSummaryNameMode(
+        Settings.LoadAppSettingText(Settings.SummaryNameModeKey, Settings.DefaultSummaryNameMode));
 
     public bool DebugLog => _debugLog != 0;
+    public bool DebugEnabled => _debugEnabled;
 
     private static bool FlagOf(string key, int fallback) => Settings.LoadAppSettingInt(key, fallback) != 0;
     public bool ModelEnabled => FlagOf("model_enabled", 1);
@@ -39,14 +48,37 @@ internal sealed class DesktopRuntime : IDisposable
     public bool HookModel => FlagOf("hook_model", 0);
     public bool EngineProbe => FlagOf("engine_probe", 0);
     public string ModelCam => _modelCam;
+    public string HotkeyTilde => _hotkeyTilde;
+    public string HotkeyRecord => _hotkeyRecord;
+    public string HotkeyCancel => _hotkeyCancel;
+    public string HotkeyQuery => _hotkeyQuery;
+    public string HotkeySelftest => _hotkeySelftest;
+    public string SummaryNameMode => _summaryNameMode;
 
     public void SaveAdvancedSettings(
-        bool debugLog, bool modelEnabled, bool modelSelftest,
+        bool debugEnabled, bool debugLog, bool modelEnabled, bool modelSelftest,
         bool panelTest, bool mapScan, bool hookModel, bool engineProbe)
     {
-        Settings.SaveAdvancedSettings(debugLog, modelEnabled, modelSelftest,
+        Settings.SaveAdvancedSettings(debugEnabled, debugLog, modelEnabled, modelSelftest,
             panelTest, mapScan, hookModel, engineProbe);
+        _debugEnabled = debugEnabled;
         _debugLog = debugLog ? 1 : 0;
+    }
+
+    public void SaveHotkeySettings(string tilde, string record, string cancel, string query, string selftest)
+    {
+        Settings.SaveHotkeySettings(tilde, record, cancel, query, selftest);
+        _hotkeyTilde = Settings.NormalizeHotkey(tilde, Settings.DefaultHotkeyTilde);
+        _hotkeyRecord = Settings.NormalizeHotkey(record, Settings.DefaultHotkeyRecord);
+        _hotkeyCancel = Settings.NormalizeHotkey(cancel, Settings.DefaultHotkeyCancel);
+        _hotkeyQuery = Settings.NormalizeHotkey(query, Settings.DefaultHotkeyQuery);
+        _hotkeySelftest = Settings.NormalizeHotkey(selftest, Settings.DefaultHotkeySelftest);
+    }
+
+    public void SaveSummaryNameMode(string mode)
+    {
+        Settings.SaveSummaryNameMode(mode);
+        _summaryNameMode = Settings.NormalizeSummaryNameMode(mode);
     }
 
     public void SaveDebugLog(bool on)

@@ -157,6 +157,7 @@ export type AppLanguage = 'EN' | 'RU' | 'SE' | 'DE' | 'VN' | 'CN' | 'KR' | 'ES' 
 export type AppSkin = 'ember' | 'frost' | 'crimson' | 'jade'
 
 export interface AppSettings {
+  debugEnabled: boolean
   debugLog: boolean
   modelEnabled: boolean
   modelSelftest: boolean
@@ -164,7 +165,12 @@ export interface AppSettings {
   mapScan: boolean
   hookModel: boolean
   engineProbe: boolean
-  modelCam: string
+  hotkeyTilde: string
+  hotkeyRecord: string
+  hotkeyCancel: string
+  hotkeyQuery: string
+  hotkeySelftest: string
+  summaryNameMode: 'player' | 'hero'
   showInGameDeathSummary: boolean
   language: AppLanguage
   skin: AppSkin

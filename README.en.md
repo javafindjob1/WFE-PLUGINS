@@ -56,9 +56,11 @@ Runtime.
 ## Usage
 
 1. Install `UDamageWatcher.dll` into WFE's `Libraries` directory
-   (`WFE\Application\Libraries`).
+   (`WFE\Application\Libraries`) and enable additional libraries in the WFE launcher.
 2. Launch Warcraft III and enter a map, then use WFE to inject.
 3. Run `Desktop\War3DeathSettlement.exe` to inspect the local SQLite data.
+
+![Install and enable additional library](安装并开启附加库.png)
 
 After updating `UDamageWatcher.dll`, restart Warcraft III.
 
