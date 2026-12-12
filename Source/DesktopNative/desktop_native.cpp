@@ -56,10 +56,6 @@ COLORREF C_GOLD = RGB(0, 120, 212);
 COLORREF C_TEXT = RGB(32, 32, 32);
 COLORREF C_MUTED = RGB(96, 96, 96);
 COLORREF C_SEL = RGB(229, 241, 251);
-// Selected row background of the frozen tables. Matches the Explorer theme's
-// focused-row highlight so the custom-painted frozen half and the scrolling
-// half look identical.
-COLORREF C_ROW_SEL = RGB(204, 232, 255);
 COLORREF C_EDIT = RGB(255, 255, 255);
 
 enum ControlId {
@@ -142,10 +138,7 @@ EventFilter g_victimFilter;
 EventFilter g_sourceFilter;
 int g_hotEventItem = -1;
 int g_hotEventSub = -1;
-HWND g_hotEventList = nullptr;
-bool g_eventPaneTracking[2] = { false, false };
-bool g_syncingSelection = false;
-bool g_syncingPaneScroll = false;
+bool g_eventListTracking = false;
 
 HWND g_title = nullptr;
 HWND g_status = nullptr;
@@ -158,12 +151,6 @@ HWND g_history = nullptr;
 HWND g_live = nullptr;
 HWND g_nav[3] = { nullptr, nullptr, nullptr };
 HWND g_lists[3] = { nullptr, nullptr, nullptr };
-// Frozen first-two-column panes for the settlement and event tabs.
-HWND g_frozen[2] = { nullptr, nullptr };
-// One shared horizontal scrollbar per frozen table, spanning the full width.
-HWND g_hbar[2] = { nullptr, nullptr };
-// Invisible 2px seam covers that copy the adjacent row background.
-HWND g_seam[2] = { nullptr, nullptr };
 HWND g_pageLabel = nullptr;
 HWND g_prev = nullptr;
 HWND g_next = nullptr;
@@ -1425,9 +1412,6 @@ void AddColumn(HWND list, int index, const wchar_t* text, int width) {
 LRESULT CALLBACK ListFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR) {
     if (msg == WM_NCPAINT) {
-        // Let the control paint its non-client area first (scrollbars), then
-        // replace the default dark WS_BORDER with the Win11 light frame.
-        LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
         HDC dc = GetWindowDC(hwnd);
         if (dc) {
             RECT rc;
@@ -1436,58 +1420,10 @@ LRESULT CALLBACK ListFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             HBRUSH border = CreateSolidBrush(RGB(214, 214, 214));
             FrameRect(dc, &rc, border);
             DeleteObject(border);
-
-            // The frozen and scrollable panes form one table: leave the header
-            // column separator, but remove the vertical frame between them in
-            // the body so the first two columns are not boxed separately.
-            bool frozen = hwnd == g_frozen[0] || hwnd == g_frozen[1];
-            bool scroller = hwnd == g_lists[0] || hwnd == g_lists[1];
-            if (frozen || scroller) {
-                int headerBottom = rc.top + 1;
-                HWND header = ListView_GetHeader(hwnd);
-                if (header) {
-                    RECT hr;
-                    GetWindowRect(header, &hr);
-                    headerBottom = rc.top + 1 + (hr.bottom - hr.top);
-                }
-                headerBottom = std::min(headerBottom, (int)rc.bottom - 1);
-                RECT seam = frozen
-                    ? RECT{ rc.right - 1, rc.top + 1, rc.right, rc.bottom - 1 }
-                    : RECT{ rc.left, rc.top + 1, rc.left + 1, rc.bottom - 1 };
-                RECT head = seam;
-                head.bottom = std::max((int)head.top, headerBottom);
-                RECT body = seam;
-                body.top = std::max((int)body.top, headerBottom);
-                HBRUSH headBrush = CreateSolidBrush(C_PANEL);
-                HBRUSH bodyBrush = CreateSolidBrush(ListView_GetBkColor(hwnd));
-                FillRect(dc, &head, headBrush);
-                FillRect(dc, &body, bodyBrush);
-                DeleteObject(headBrush);
-                DeleteObject(bodyBrush);
-                if (frozen) {
-                    // Match selected row backgrounds across the seam so the
-                    // boundary stays invisible even on the selected row.
-                    HBRUSH selBrush = CreateSolidBrush(C_ROW_SEL);
-                    for (int item = -1; ;) {
-                        item = ListView_GetNextItem(hwnd, item, LVNI_SELECTED);
-                        if (item < 0) break;
-                        RECT ir = {};
-                        if (!ListView_GetItemRect(hwnd, item, &ir, LVIR_BOUNDS)) {
-                            continue;
-                        }
-                        RECT sel = seam;
-                        sel.top = rc.top + 1 + ir.top;
-                        sel.bottom = rc.top + 1 + ir.bottom;
-                        if (sel.top < headerBottom) sel.top = headerBottom;
-                        if (sel.bottom > rc.bottom - 1) sel.bottom = rc.bottom - 1;
-                        if (sel.bottom > sel.top) FillRect(dc, &sel, selBrush);
-                    }
-                    DeleteObject(selBrush);
-                }
-            }
             ReleaseDC(hwnd, dc);
         }
-        return result;
+        (void)wp;
+        return 0;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
@@ -1496,38 +1432,6 @@ void StyleListFrame(HWND list) {
     if (!list) return;
     SetWindowSubclass(list, ListFrameProc, 7, 0);
     RedrawWindow(list, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
-}
-
-LRESULT CALLBACK SeamProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_NCHITTEST:
-        return HTTRANSPARENT;
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps = {};
-        HDC dc = BeginPaint(hwnd, &ps);
-        int tab = hwnd == g_seam[1] ? 1 : 0;
-        HWND frozen = g_frozen[tab];
-        RECT rc = {};
-        GetClientRect(hwnd, &rc);
-        if (frozen && IsWindowVisible(frozen)) {
-            HDC src = GetDC(frozen);
-            if (src) {
-                RECT fr = {};
-                GetClientRect(frozen, &fr);
-                int sx = std::max(0, (int)fr.right - 10);
-                BitBlt(dc, 0, 0, 5, rc.bottom, src, sx, 0, SRCCOPY);
-                ReleaseDC(frozen, src);
-            }
-        }
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    }
-    (void)wp;
-    (void)lp;
-    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 void StyleList(HWND list) {
@@ -1663,40 +1567,9 @@ void UpdateColumns(HWND list, const NativeColumn (&columns)[N]) {
     }
 }
 
-void HideColumnRange(HWND list, int first, int last) {
-    if (!list) return;
-    for (int i = first; i <= last; ++i) {
-        ListView_SetColumnWidth(list, i, 0);
-    }
-}
-
-int FrozenPaneWidth(HWND list) {
-    if (!list) return 0;
-    return ListView_GetColumnWidth(list, 0) +
-        ListView_GetColumnWidth(list, 1) + 2;
-}
-
-HWND PanePartner(HWND list) {
-    if (list == g_frozen[0]) return g_lists[0];
-    if (list == g_lists[0]) return g_frozen[0];
-    if (list == g_frozen[1]) return g_lists[1];
-    if (list == g_lists[1]) return g_frozen[1];
-    return nullptr;
-}
-
-bool IsFrozenPane(HWND list) {
-    return list == g_frozen[0] || list == g_frozen[1];
-}
-
 void UpdateColumnTexts() {
-    UpdateColumns(g_frozen[0], kSettlementColumns);
-    HideColumnRange(g_frozen[0], 2, (int)_countof(kSettlementColumns) - 1);
     UpdateColumns(g_lists[0], kSettlementColumns);
-    HideColumnRange(g_lists[0], 0, 1);
-    UpdateColumns(g_frozen[1], kEventColumns);
-    HideColumnRange(g_frozen[1], 2, (int)_countof(kEventColumns) - 1);
     UpdateColumns(g_lists[1], kEventColumns);
-    HideColumnRange(g_lists[1], 0, 1);
     UpdateColumns(g_lists[2], kUnitColumns);
     UpdateColumns(g_bdList, kBreakdownColumns);
     UpdateColumns(g_histList, kHistoryColumns);
@@ -1785,15 +1658,7 @@ void RefreshListHeader(HWND list) {
 
 void CreateListColumns() {
     AddColumns(g_lists[0], kSettlementColumns);
-    HideColumnRange(g_lists[0], 0, 1);
-    AddColumns(g_frozen[0], kSettlementColumns);
-    HideColumnRange(g_frozen[0], 2, (int)_countof(kSettlementColumns) - 1);
-
     AddColumns(g_lists[1], kEventColumns);
-    HideColumnRange(g_lists[1], 0, 1);
-    AddColumns(g_frozen[1], kEventColumns);
-    HideColumnRange(g_frozen[1], 2, (int)_countof(kEventColumns) - 1);
-
     AddColumns(g_lists[2], kUnitColumns);
 }
 
@@ -1803,10 +1668,7 @@ LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR);
 LRESULT CALLBACK EventHeaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR);
-LRESULT CALLBACK PaneSyncProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-    UINT_PTR, DWORD_PTR);
 void RefreshAll(HWND hwnd);
-void SetEventHotCell(HWND list, int item, int sub);
 
 void CommitSearchFromEdit() {
     if (!g_search) return;
@@ -2007,44 +1869,13 @@ void CreateControls(HWND parent) {
         StyleList(g_lists[i]);
         StyleListFrame(g_lists[i]);
     }
-    for (int i = 0; i < 2; ++i) {
-        g_frozen[i] = CreateWindowExW(0, WC_LISTVIEW, L"",
-            WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL |
-            LVS_SHOWSELALWAYS | WS_BORDER,
-            0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
-        StyleList(g_frozen[i]);
-        StyleListFrame(g_frozen[i]);
-        g_hbar[i] = CreateWindowExW(0, L"SCROLLBAR", nullptr,
-            WS_CHILD | SBS_HORZ, 0, 0, 0, 0,
-            parent, nullptr, g_instance, nullptr);
-        if (g_hbar[i]) SetWindowTheme(g_hbar[i], L"Explorer", nullptr);
-    }
-    WNDCLASSEXW seamClass = {};
-    seamClass.cbSize = sizeof(seamClass);
-    seamClass.lpfnWndProc = SeamProc;
-    seamClass.hInstance = g_instance;
-    seamClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    seamClass.lpszClassName = L"DDHSeam";
-    RegisterClassExW(&seamClass);
-    for (int i = 0; i < 2; ++i) {
-        g_seam[i] = CreateWindowExW(0, L"DDHSeam", L"", WS_CHILD,
-            0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
-    }
     CreateListColumns();
     SetWindowSubclass(g_lists[1], EventListProc, 0, 0);
-    SetWindowSubclass(g_frozen[1], EventListProc, 0, 0);
-    for (HWND pane : { g_lists[0], g_frozen[0], g_lists[1], g_frozen[1] }) {
-        SetWindowSubclass(pane, PaneSyncProc, 6, 0);
-    }
-    for (HWND pane : { g_lists[1], g_frozen[1] }) {
-        if (HWND eventHeader = ListView_GetHeader(pane)) {
-            SetWindowSubclass(eventHeader, EventHeaderProc, 1, 0);
-        }
+    if (HWND eventHeader = ListView_GetHeader(g_lists[1])) {
+        SetWindowSubclass(eventHeader, EventHeaderProc, 1, 0);
     }
     for (HWND list : g_lists) RefreshListHeader(list);
-    for (HWND list : g_frozen) RefreshListHeader(list);
     ShowWindow(g_lists[1], SW_HIDE);
-    ShowWindow(g_frozen[1], SW_HIDE);
 
     g_bdTitle = CreateLabel(parent, Tr(L"breakdown.title").c_str());
     g_bdMeta = CreateLabel(parent, L"");
@@ -2095,147 +1926,6 @@ void CreateControls(HWND parent) {
     ShowWindow(g_settingsDrawer, SW_HIDE);
 }
 
-int ListContentWidth(HWND list) {
-    HWND header = list ? ListView_GetHeader(list) : nullptr;
-    if (!header) return 0;
-    int count = Header_GetItemCount(header);
-    int total = 0;
-    for (int i = 0; i < count; ++i) {
-        total += ListView_GetColumnWidth(list, i);
-    }
-    return total;
-}
-
-bool ListNeedsHScroll(HWND list) {
-    if (!list) return false;
-    RECT rc = {};
-    GetClientRect(list, &rc);
-    return ListContentWidth(list) > rc.right;
-}
-
-int g_paneScrollY[2] = { 0, 0 };
-int g_paneScrollX[2] = { 0, 0 };
-
-bool IsPaneScrollKey(WPARAM key) {
-    return key == VK_UP || key == VK_DOWN || key == VK_PRIOR ||
-        key == VK_NEXT || key == VK_HOME || key == VK_END;
-}
-
-// The right pane owns the visible scrollbar. Mirror its pixel offset to the
-// frozen pane with LVM_SCROLL; the frozen pane has no scrollbar of its own.
-void UpdateSharedHScroll(int tab) {
-    HWND right = g_lists[tab];
-    HWND bar = g_hbar[tab];
-    if (!right || !bar) return;
-    RECT rc = {};
-    GetClientRect(right, &rc);
-    int page = std::max(1, (int)rc.right);
-    int content = ListContentWidth(right);
-    int maxPos = std::max(0, content - page);
-    g_paneScrollX[tab] = std::clamp(g_paneScrollX[tab], 0, maxPos);
-    SCROLLINFO si = {};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMin = 0;
-    si.nMax = std::max(0, content - 1);
-    si.nPage = page;
-    si.nPos = g_paneScrollX[tab];
-    SetScrollInfo(bar, SB_CTL, &si, TRUE);
-}
-
-void SetPaneHScroll(int tab, int target) {
-    HWND right = g_lists[tab];
-    if (!right) return;
-    RECT rc = {};
-    GetClientRect(right, &rc);
-    int page = std::max(1, (int)rc.right);
-    int maxPos = std::max(0, ListContentWidth(right) - page);
-    int pos = std::clamp(target, 0, maxPos);
-    int delta = pos - g_paneScrollX[tab];
-    if (delta != 0) {
-        SendMessageW(right, LVM_SCROLL, (WPARAM)(int)delta, 0);
-        ShowScrollBar(right, SB_HORZ, FALSE);
-        g_paneScrollX[tab] = pos;
-    }
-    UpdateSharedHScroll(tab);
-}
-
-void SyncPaneScroll(HWND source) {
-    if (source != g_lists[0] && source != g_lists[1]) return;
-    int tab = source == g_lists[1] ? 1 : 0;
-    HWND frozen = g_frozen[tab];
-    if (!frozen || g_syncingPaneScroll) return;
-    if (ListView_GetItemCount(source) <= 0 ||
-        ListView_GetItemCount(frozen) <= 0) {
-        return;
-    }
-    POINT pt = {};
-    if (!SendMessageW(source, LVM_GETORIGIN, 0, (LPARAM)&pt)) return;
-    int delta = pt.y - g_paneScrollY[tab];
-    if (delta == 0) return;
-    g_syncingPaneScroll = true;
-    SendMessageW(frozen, LVM_SCROLL, 0, (LPARAM)delta);
-    // Scrolling can make the list re-show its scrollbars; hide them again.
-    ShowScrollBar(frozen, SB_VERT, FALSE);
-    ShowScrollBar(frozen, SB_HORZ, FALSE);
-    POINT actual = {};
-    if (SendMessageW(frozen, LVM_GETORIGIN, 0, (LPARAM)&actual)) {
-        g_paneScrollY[tab] = actual.y;
-    } else {
-        g_paneScrollY[tab] += delta;
-    }
-    g_syncingPaneScroll = false;
-}
-
-LRESULT CALLBACK PaneSyncProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-    UINT_PTR, DWORD_PTR) {
-    HWND partner = PanePartner(hwnd);
-    bool frozen = IsFrozenPane(hwnd);
-    if (!g_syncingPaneScroll && msg == WM_MOUSEWHEEL &&
-        (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) &&
-        (hwnd == g_lists[0] || hwnd == g_lists[1])) {
-        int tab = hwnd == g_lists[1] ? 1 : 0;
-        int step = (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1) * S(80);
-        SetPaneHScroll(tab, g_paneScrollX[tab] + step);
-        return 0;
-    }
-    if (frozen && partner && !g_syncingPaneScroll) {
-        // The frozen pane has no scrollbar; send wheel and navigation input
-        // to the right pane, which then drives the frozen pane.
-        if (msg == WM_MOUSEWHEEL) {
-            SendMessageW(partner, WM_MOUSEWHEEL, wp, lp);
-            return 0;
-        }
-        if (msg == WM_VSCROLL) {
-            SendMessageW(partner, WM_VSCROLL, wp, lp);
-            return 0;
-        }
-        if (msg == WM_KEYDOWN && IsPaneScrollKey(wp)) {
-            SendMessageW(partner, WM_KEYDOWN, wp, lp);
-            return 0;
-        }
-    }
-    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
-    if (msg == WM_PAINT) {
-        if (hwnd == g_frozen[0] || hwnd == g_lists[0]) {
-            InvalidateRect(g_seam[0], nullptr, FALSE);
-        } else if (hwnd == g_frozen[1] || hwnd == g_lists[1]) {
-            InvalidateRect(g_seam[1], nullptr, FALSE);
-        }
-    }
-    if (!g_syncingPaneScroll) {
-        if (msg == WM_VSCROLL || msg == WM_MOUSEWHEEL) {
-            SyncPaneScroll(hwnd);
-        } else if (msg == WM_KEYDOWN && IsPaneScrollKey(wp)) {
-            SyncPaneScroll(hwnd);
-        } else if (msg == WM_SIZE && frozen) {
-            ShowScrollBar(hwnd, SB_VERT, FALSE);
-            ShowScrollBar(hwnd, SB_HORZ, FALSE);
-        }
-    }
-    return result;
-}
-
 void Layout() {
     if (!g_main) return;
     RECT rc;
@@ -2265,48 +1955,9 @@ void Layout() {
     int breakdownY = bottom - breakdownH;
     int pagerY = (g_tab == 0 ? breakdownY : bottom) - S(36);
     int listH = std::max(10, pagerY - listY - S(4));
-
-    // Frozen first-two-column panes. Horizontal scrolling has no visible
-    // scrollbar; it stays available through Shift+wheel.
-    for (int tab = 0; tab < 2; ++tab) {
-        HWND right = g_lists[tab];
-        HWND frozen = g_frozen[tab];
-        if (!right || !frozen) continue;
-        int frozenW = FrozenPaneWidth(frozen);
-        int rightX = listX + frozenW - 1;
-        int rightW = std::max(10, listW - frozenW + 1);
-        MoveWindow(right, rightX, listY, rightW, listH, TRUE);
-        ShowScrollBar(right, SB_HORZ, FALSE);
-        int rows = ListView_GetItemCount(right);
-        int perPage = ListView_GetCountPerPage(right);
-        if (rows > 0 && perPage > 0) {
-            ShowScrollBar(right, SB_VERT, rows > perPage);
-        }
-        MoveWindow(frozen, listX, listY, frozenW, listH, TRUE);
-        ShowScrollBar(frozen, SB_VERT, FALSE);
-        ShowScrollBar(frozen, SB_HORZ, FALSE);
-        if (g_hbar[tab]) {
-            ShowWindow(g_hbar[tab], SW_HIDE);
-            SetPaneHScroll(tab, g_paneScrollX[tab]);
-        }
-        if (g_seam[tab]) {
-            POINT pt = { 0, 0 };
-            ClientToScreen(right, &pt);
-            ScreenToClient(g_main, &pt);
-            RECT rcl = {};
-            GetClientRect(right, &rcl);
-            // Cover the frozen pane's last pixel, its border, and the right
-            // pane's first few pixels of cell padding.
-            MoveWindow(g_seam[tab], pt.x - 2, pt.y, 5, rcl.bottom, TRUE);
-            SetWindowPos(g_seam[tab], HWND_TOP, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            ShowWindow(g_seam[tab], g_tab == tab ? SW_SHOW : SW_HIDE);
-            InvalidateRect(g_seam[tab], nullptr, FALSE);
-        }
+    for (HWND list : g_lists) {
+        MoveWindow(list, listX, listY, listW, listH, TRUE);
     }
-    MoveWindow(g_lists[2], listX, listY, listW, listH, TRUE);
-    SyncPaneScroll(g_lists[0]);
-    SyncPaneScroll(g_lists[1]);
 
     MoveWindow(g_pageLabel, listX + S(8), pagerY + S(6), S(380), S(24), TRUE);
     MoveWindow(g_prev, listX + listW - S(190), pagerY, S(86), S(26), TRUE);
@@ -2327,13 +1978,9 @@ void FillBreakdownList();
 void ShowTab(int tab) {
     if (tab < 0 || tab > 2) return;
     g_tab = tab;
-    SetEventHotCell(nullptr, -1, -1);
     for (int i = 0; i < 3; ++i) {
         ShowWindow(g_lists[i], i == tab ? SW_SHOW : SW_HIDE);
         InvalidateRect(g_nav[i], nullptr, TRUE);
-    }
-    for (int i = 0; i < 2; ++i) {
-        ShowWindow(g_frozen[i], i == tab ? SW_SHOW : SW_HIDE);
     }
     for (HWND wnd : { g_bdTitle, g_bdMeta, g_bdList }) {
         if (wnd) ShowWindow(wnd, tab == 0 ? SW_SHOW : SW_HIDE);
@@ -2384,9 +2031,9 @@ void UpdatePager() {
     InvalidateRect(g_next, nullptr, TRUE);
 }
 
-void FillSettlementList(HWND list) {
-    if (!list) return;
-    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+void FillSettlements() {
+    SendMessageW(g_lists[0], WM_SETREDRAW, FALSE, 0);
+    HWND list = g_lists[0];
     ListView_DeleteAllItems(list);
     for (const Settlement& row : g_settlements) {
         std::wstring name = DisplayUnitName(row.name, row.code);
@@ -2425,37 +2072,11 @@ void FillSettlementList(HWND list) {
     InvalidateRect(list, nullptr, TRUE);
 }
 
-void UpdatePaneScrollBars(HWND right, HWND frozen) {
-    if (right) {
-        int rows = ListView_GetItemCount(right);
-        int perPage = ListView_GetCountPerPage(right);
-        if (rows > 0 && perPage > 0) {
-            ShowScrollBar(right, SB_VERT, rows > perPage);
-        }
-        ShowScrollBar(right, SB_HORZ, FALSE);
-    }
-    if (frozen) {
-        ShowScrollBar(frozen, SB_VERT, FALSE);
-        ShowScrollBar(frozen, SB_HORZ, FALSE);
-    }
-    if (right == g_lists[0]) UpdateSharedHScroll(0);
-    else if (right == g_lists[1]) UpdateSharedHScroll(1);
-}
-
-void FillSettlements() {
-    int keepX = g_paneScrollX[0];
-    FillSettlementList(g_lists[0]);
-    FillSettlementList(g_frozen[0]);
-    g_paneScrollY[0] = 0;
-    g_paneScrollX[0] = 0;
-    SendMessageW(g_lists[0], LVM_SCROLL, (WPARAM)-100000, 0);
-    SetPaneHScroll(0, keepX);
-    UpdatePaneScrollBars(g_lists[0], g_frozen[0]);
-}
-
-void FillEventList(HWND list) {
-    if (!list) return;
-    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+void FillEvents() {
+    g_hotEventItem = -1;
+    g_hotEventSub = -1;
+    SendMessageW(g_lists[1], WM_SETREDRAW, FALSE, 0);
+    HWND list = g_lists[1];
     ListView_DeleteAllItems(list);
     for (const EventRow& row : g_events) {
         LVITEMW item = {};
@@ -2499,24 +2120,6 @@ void FillEventList(HWND list) {
     }
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(list, nullptr, TRUE);
-}
-
-void FillEvents() {
-    if (g_hotEventList) {
-        KillTimer(g_hotEventList, TIMER_HOTCELL);
-        InvalidateRect(g_hotEventList, nullptr, FALSE);
-    }
-    g_hotEventList = nullptr;
-    g_hotEventItem = -1;
-    g_hotEventSub = -1;
-    int keepX = g_paneScrollX[1];
-    FillEventList(g_lists[1]);
-    FillEventList(g_frozen[1]);
-    g_paneScrollY[1] = 0;
-    g_paneScrollX[1] = 0;
-    SendMessageW(g_lists[1], LVM_SCROLL, (WPARAM)-100000, 0);
-    SetPaneHScroll(1, keepX);
-    UpdatePaneScrollBars(g_lists[1], g_frozen[1]);
 }
 
 void FillUnits() {
@@ -2884,13 +2487,11 @@ void RefreshAll(HWND hwnd) {
     FillUnits();
     if (!g_settlements.empty()) {
         int selected = ListView_GetNextItem(g_lists[0], -1, LVNI_SELECTED);
-        if (selected < 0) selected = 0;
-        g_syncingSelection = true;
-        ListView_SetItemState(g_lists[0], selected,
-            LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_SetItemState(g_frozen[0], selected,
-            LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        g_syncingSelection = false;
+        if (selected < 0) {
+            ListView_SetItemState(g_lists[0], 0,
+                LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            selected = 0;
+        }
         LVITEMW item = {};
         item.mask = LVIF_PARAM;
         item.iItem = selected;
@@ -2971,10 +2572,8 @@ std::string EventFilterSql() {
 }
 
 void InvalidateEventHeader() {
-    for (HWND pane : { g_lists[1], g_frozen[1] }) {
-        HWND header = pane ? ListView_GetHeader(pane) : nullptr;
-        if (header) InvalidateRect(header, nullptr, TRUE);
-    }
+    HWND header = g_lists[1] ? ListView_GetHeader(g_lists[1]) : nullptr;
+    if (header) InvalidateRect(header, nullptr, TRUE);
 }
 
 void ClearEventFilter(bool victim) {
@@ -2987,14 +2586,11 @@ void ClearEventFilter(bool victim) {
     InvalidateEventHeader();
 }
 
-void SetEventHotCell(HWND list, int item, int sub);
-
-bool ApplyEventFilterFromRow(HWND list, int itemIndex, int subItem) {
-    if (!list) return false;
+bool ApplyEventFilterFromRow(int itemIndex, int subItem) {
     LVITEMW item = {};
     item.mask = LVIF_PARAM;
     item.iItem = itemIndex;
-    if (!ListView_GetItem(list, &item)) return false;
+    if (!ListView_GetItem(g_lists[1], &item)) return false;
     long long seq = (long long)item.lParam;
     const EventRow* row = nullptr;
     for (const EventRow& candidate : g_events) {
@@ -3019,7 +2615,8 @@ bool ApplyEventFilterFromRow(HWND list, int itemIndex, int subItem) {
     }
     filter.label = label;
     g_eventPage = 0;
-    SetEventHotCell(nullptr, -1, -1);
+    g_hotEventItem = -1;
+    g_hotEventSub = -1;
     g_lastDataKey.clear();
     RefreshAll(g_main);
     InvalidateEventHeader();
@@ -3053,7 +2650,8 @@ bool ApplyVictimFilterFromSettlement(long long seq) {
 
     g_victimFilter = filter;
     g_eventPage = 0;
-    SetEventHotCell(nullptr, -1, -1);
+    g_hotEventItem = -1;
+    g_hotEventSub = -1;
     g_lastDataKey.clear();
     ShowTab(1);
     RefreshAll(g_main);
@@ -3061,49 +2659,39 @@ bool ApplyVictimFilterFromSettlement(long long seq) {
     return true;
 }
 
-int EventLinkSub(HWND list) {
-    return list == g_frozen[1] ? 1 : 2;
-}
-
-bool& EventPaneTracking(HWND list) {
-    return g_eventPaneTracking[list == g_frozen[1] ? 1 : 0];
-}
-
-void SetEventHotCell(HWND list, int item, int sub) {
-    if (list && item < 0) list = nullptr;
-    HWND old = g_hotEventList;
-    if (old == list && item == g_hotEventItem && sub == g_hotEventSub) {
-        if (list) SetTimer(list, TIMER_HOTCELL, 100, nullptr);
-        return;
-    }
+void SetEventHotCell(int item, int sub) {
+    HWND list = g_lists[1];
     // Poll while a link is hot so releasing Ctrl (without moving the mouse)
     // removes the blue underline and the hand cursor promptly.
-    if (old && old != list) {
-        KillTimer(old, TIMER_HOTCELL);
-        InvalidateRect(old, nullptr, FALSE);
+    if (list) {
+        if (item >= 0) {
+            SetTimer(list, TIMER_HOTCELL, 100, nullptr);
+        } else {
+            KillTimer(list, TIMER_HOTCELL);
+        }
     }
-    if (list) SetTimer(list, TIMER_HOTCELL, 100, nullptr);
-    g_hotEventList = list;
-    g_hotEventItem = list ? item : -1;
-    g_hotEventSub = list ? sub : -1;
+    if (item == g_hotEventItem && sub == g_hotEventSub) return;
+    g_hotEventItem = item;
+    g_hotEventSub = sub;
+    if (!list) return;
     // Do not call ListView_RedrawItems from a mouse handler; invalidating the
     // list is enough and avoids re-entering COMCTL32 paint code.
-    if (list) InvalidateRect(list, nullptr, FALSE);
+    InvalidateRect(list, nullptr, FALSE);
 }
 
 void UpdateEventHotCell(HWND list, int x, int y) {
-    if (!list || !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
-        SetEventHotCell(nullptr, -1, -1);
+    if (!(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+        SetEventHotCell(-1, -1);
         return;
     }
     LVHITTESTINFO hit = {};
     hit.pt.x = x;
     hit.pt.y = y;
     ListView_SubItemHitTest(list, &hit);
-    if (hit.iItem >= 0 && hit.iSubItem == EventLinkSub(list)) {
-        SetEventHotCell(list, hit.iItem, hit.iSubItem);
+    if (hit.iItem >= 0 && (hit.iSubItem == 1 || hit.iSubItem == 2)) {
+        SetEventHotCell(hit.iItem, hit.iSubItem);
     } else {
-        SetEventHotCell(nullptr, -1, -1);
+        SetEventHotCell(-1, -1);
     }
 }
 
@@ -3112,9 +2700,6 @@ RECT EventChipRect(HWND header, int column, const std::wstring& label) {
     RECT item = {};
     if (!header || !Header_GetItemRect(header, column, &item)) return chip;
     int width = item.right - item.left;
-    // The panes hide columns by setting their width to zero; never draw or
-    // hit-test a filter chip in a hidden column.
-    if (width < S(24)) return chip;
     int maxWidth = std::min(S(150), std::max(S(40), width - S(70)));
     int textWidth = 0;
     HDC dc = GetDC(header);
@@ -3241,7 +2826,8 @@ LRESULT DrawEventHeader(NMCUSTOMDRAW* cd) {
     return CDRF_DODEFAULT;
 }
 
-bool HandleEventHeaderClick(HWND header) {
+bool HandleEventHeaderClick() {
+    HWND header = g_lists[1] ? ListView_GetHeader(g_lists[1]) : nullptr;
     if (!header) return false;
     POINT point = {};
     GetCursorPos(&point);
@@ -3259,24 +2845,23 @@ LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     switch (msg) {
     case WM_MOUSEMOVE:
         UpdateEventHotCell(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (!EventPaneTracking(hwnd)) {
+        if (!g_eventListTracking) {
             TRACKMOUSEEVENT track = {};
             track.cbSize = sizeof(track);
             track.dwFlags = TME_LEAVE;
             track.hwndTrack = hwnd;
             TrackMouseEvent(&track);
-            EventPaneTracking(hwnd) = true;
+            g_eventListTracking = true;
         }
         break;
     case WM_MOUSELEAVE:
-        EventPaneTracking(hwnd) = false;
-        if (g_hotEventList == hwnd) SetEventHotCell(nullptr, -1, -1);
+        g_eventListTracking = false;
+        SetEventHotCell(-1, -1);
         break;
     case WM_TIMER:
         if (wp == TIMER_HOTCELL) {
-            if ((g_hotEventList != hwnd) ||
-                !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
-                if (g_hotEventList == hwnd) SetEventHotCell(nullptr, -1, -1);
+            if (!(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+                SetEventHotCell(-1, -1);
                 break;
             }
             POINT point = {};
@@ -3285,10 +2870,10 @@ LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             LVHITTESTINFO hit = {};
             hit.pt = point;
             ListView_SubItemHitTest(hwnd, &hit);
-            if (hit.iItem >= 0 && hit.iSubItem == EventLinkSub(hwnd)) {
-                SetEventHotCell(hwnd, hit.iItem, hit.iSubItem);
+            if (hit.iItem >= 0 && (hit.iSubItem == 1 || hit.iSubItem == 2)) {
+                SetEventHotCell(hit.iItem, hit.iSubItem);
             } else {
-                SetEventHotCell(nullptr, -1, -1);
+                SetEventHotCell(-1, -1);
             }
             break;
         }
@@ -3302,7 +2887,7 @@ LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             hit.pt = point;
             ListView_SubItemHitTest(hwnd, &hit);
             bool linkable = hit.iItem >= 0 &&
-                hit.iSubItem == EventLinkSub(hwnd);
+                (hit.iSubItem == 1 || hit.iSubItem == 2);
             if (linkable && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
@@ -3318,7 +2903,7 @@ LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             // Header clicks are HDN_ITEMCLICK (0U-322 in Unicode builds), not
             // the list view's NM_CLICK (0U-2); accept both as a fallback.
             if ((header->code == HDN_ITEMCLICK || header->code == NM_CLICK) &&
-                HandleEventHeaderClick(header->hwndFrom)) {
+                HandleEventHeaderClick()) {
                 return 0;
             }
         }
@@ -4267,111 +3852,6 @@ void OpenLogsFolder() {
     ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
-bool IsTablePane(HWND pane) {
-    return pane == g_lists[0] || pane == g_frozen[0] ||
-        pane == g_lists[1] || pane == g_frozen[1];
-}
-
-bool IsEventPane(HWND pane) {
-    return pane == g_lists[1] || pane == g_frozen[1];
-}
-
-// Paint the selected row of a frozen-table pane.
-//
-// The Explorer theme paints its own selection highlight after custom draw
-// (blue in the focused pane, grey in the other), so overriding clrTextBk does
-// not work for the frozen tables: one half would always show the inactive
-// colour. Skipping the default paint and drawing the row here gives both
-// halves the same C_ROW_SEL background no matter where the focus is.
-void DrawSelectedTableRow(NMLVCUSTOMDRAW* draw) {
-    HWND pane = (HWND)draw->nmcd.hdr.hwndFrom;
-    HDC dc = draw->nmcd.hdc;
-    int item = (int)draw->nmcd.dwItemSpec;
-    RECT client = {};
-    GetClientRect(pane, &client);
-    RECT row = {};
-    if (item < 0 || !ListView_GetItemRect(pane, item, &row, LVIR_BOUNDS)) return;
-    RECT fill = row;
-    fill.left = std::max(fill.left, client.left);
-    // LVS_EX_FULLROWSELECT highlights the full row width, including any empty
-    // space right of the last column.
-    fill.right = client.right;
-    fill.top = std::max(fill.top, client.top);
-    fill.bottom = std::min(fill.bottom, client.bottom);
-    if (fill.right > fill.left && fill.bottom > fill.top) {
-        HBRUSH brush = CreateSolidBrush(C_ROW_SEL);
-        FillRect(dc, &fill, brush);
-        DeleteObject(brush);
-    }
-
-    HFONT baseFont = (HFONT)SendMessageW(pane, WM_GETFONT, 0, 0);
-    if (!baseFont) baseFont = g_fontBody;
-    HFONT hotFont = g_fontLink ? g_fontLink : baseFont;
-    HGDIOBJ oldFont = baseFont ? SelectObject(dc, baseFont) : nullptr;
-    int oldBkMode = SetBkMode(dc, TRANSPARENT);
-    COLORREF oldTextColor = SetTextColor(dc, C_TEXT);
-    int columns = Header_GetItemCount(ListView_GetHeader(pane));
-    for (int col = 0; col < columns; ++col) {
-        RECT cell = {};
-        if (col == 0) {
-            if (ListView_GetColumnWidth(pane, 0) <= 0) continue;
-            if (!ListView_GetItemRect(pane, item, &cell, LVIR_LABEL)) continue;
-        } else {
-            cell.left = LVIR_BOUNDS;
-            if (!ListView_GetSubItemRect(pane, item, col, LVIR_BOUNDS, &cell)) {
-                continue;
-            }
-            // Same 6px text inset the control uses for subitem cells.
-            cell.left += S(6);
-            cell.right -= S(2);
-        }
-        if (cell.right <= cell.left) continue;
-        if (cell.right <= client.left || cell.left >= client.right) continue;
-        bool hot = IsEventPane(pane) && pane == g_hotEventList &&
-            item == g_hotEventItem && col == g_hotEventSub;
-        if (baseFont) SelectObject(dc, hot ? hotFont : baseFont);
-        SetTextColor(dc, hot ? C_GOLD : C_TEXT);
-        wchar_t text[512] = {};
-        ListView_GetItemText(pane, item, col, text, _countof(text));
-        DrawTextW(dc, text, -1, &cell,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-    SetTextColor(dc, oldTextColor);
-    SetBkMode(dc, oldBkMode);
-    if (oldFont) SelectObject(dc, oldFont);
-}
-
-LRESULT HandleTableCustomDraw(NMLVCUSTOMDRAW* draw) {
-    HWND pane = (HWND)draw->nmcd.hdr.hwndFrom;
-    DWORD stage = draw->nmcd.dwDrawStage;
-    if (stage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-    if (stage == CDDS_ITEMPREPAINT) {
-        int item = (int)draw->nmcd.dwItemSpec;
-        bool selected = item >= 0 &&
-            (ListView_GetItemState(pane, item, LVIS_SELECTED) & LVIS_SELECTED) != 0;
-        if (selected) {
-            DrawSelectedTableRow(draw);
-            return CDRF_SKIPDEFAULT;
-        }
-        // The event table also paints every unselected cell so Ctrl+hot links
-        // keep their underline; the other tables use the theme's default text.
-        return IsEventPane(pane) ? CDRF_NOTIFYSUBITEMDRAW : CDRF_DODEFAULT;
-    }
-    if (stage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
-        bool hot = IsEventPane(pane) && pane == g_hotEventList &&
-            (int)draw->nmcd.dwItemSpec == g_hotEventItem &&
-            draw->iSubItem == g_hotEventSub;
-        // A subitem-level CDRF_NEWFONT also affects every following subitem in
-        // the row, so explicitly restore the normal font and color for non-hot
-        // cells instead of returning DODEFAULT.
-        HFONT font = hot && g_fontLink ? g_fontLink : g_fontBody;
-        if (font) SelectObject(draw->nmcd.hdc, font);
-        draw->clrText = hot ? C_GOLD : C_TEXT;
-        return CDRF_NEWFONT;
-    }
-    return CDRF_DODEFAULT;
-}
-
 LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE:
@@ -4403,52 +3883,6 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLEAR_EVENT_FILTER:
         ClearEventFilter(wp != 0);
         return 0;
-    case WM_HSCROLL: {
-        HWND bar = (HWND)lp;
-        int tab = bar == g_hbar[1] ? 1 : (bar == g_hbar[0] ? 0 : -1);
-        if (tab < 0) break;
-        HWND right = g_lists[tab];
-        if (!right) return 0;
-        int pos = g_paneScrollX[tab];
-        RECT rc = {};
-        GetClientRect(right, &rc);
-        int page = std::max(1, (int)rc.right);
-        int maxPos = std::max(0, ListContentWidth(right) - (int)rc.right);
-        int target = pos;
-        switch (LOWORD(wp)) {
-        case SB_LINELEFT:
-            target = pos - S(24);
-            break;
-        case SB_LINERIGHT:
-            target = pos + S(24);
-            break;
-        case SB_PAGELEFT:
-            target = pos - page;
-            break;
-        case SB_PAGERIGHT:
-            target = pos + page;
-            break;
-        case SB_THUMBTRACK:
-        case SB_THUMBPOSITION: {
-            SCROLLINFO si = {};
-            si.cbSize = sizeof(si);
-            si.fMask = SIF_TRACKPOS;
-            if (GetScrollInfo(bar, SB_CTL, &si)) target = si.nTrackPos;
-            break;
-        }
-        case SB_LEFT:
-            target = 0;
-            break;
-        case SB_RIGHT:
-            target = maxPos;
-            break;
-        default:
-            return 0;
-        }
-        target = std::clamp(target, 0, maxPos);
-        SetPaneHScroll(tab, target);
-        return 0;
-    }
     case WM_TIMER:
         if (wp == TIMER_REFRESH && g_session.empty() && CanAutoRefresh()) {
             RefreshAll(hwnd);
@@ -4572,81 +4006,61 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_NOTIFY: {
         NMHDR* header = (NMHDR*)lp;
-        if (header->code == NM_CLICK &&
-            (header->hwndFrom == g_lists[1] || header->hwndFrom == g_frozen[1]) &&
+        if (header->hwndFrom == g_lists[1] && header->code == NM_CLICK &&
             (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
-            HWND pane = (HWND)header->hwndFrom;
             POINT point = {};
             GetCursorPos(&point);
-            ScreenToClient(pane, &point);
+            ScreenToClient(g_lists[1], &point);
             LVHITTESTINFO hit = {};
             hit.pt = point;
-            ListView_SubItemHitTest(pane, &hit);
-            if (hit.iItem >= 0 && hit.iSubItem == EventLinkSub(pane)) {
-                if (ApplyEventFilterFromRow(pane, hit.iItem, hit.iSubItem)) return 0;
+            ListView_SubItemHitTest(g_lists[1], &hit);
+            if (hit.iItem >= 0 && (hit.iSubItem == 1 || hit.iSubItem == 2)) {
+                if (ApplyEventFilterFromRow(hit.iItem, hit.iSubItem)) return 0;
             }
         }
-        if (IsTablePane((HWND)header->hwndFrom) &&
-            header->code == NM_CUSTOMDRAW) {
-            return HandleTableCustomDraw((NMLVCUSTOMDRAW*)lp);
+        if (header->hwndFrom == g_lists[1] && header->code == NM_CUSTOMDRAW) {
+            NMLVCUSTOMDRAW* draw = (NMLVCUSTOMDRAW*)lp;
+            if (draw->nmcd.dwDrawStage == CDDS_PREPAINT) {
+                return CDRF_NOTIFYITEMDRAW;
+            }
+            if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                return CDRF_NOTIFYSUBITEMDRAW;
+            }
+            if (draw->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
+                bool hot = (int)draw->nmcd.dwItemSpec == g_hotEventItem &&
+                    draw->iSubItem == g_hotEventSub;
+                // A subitem-level CDRF_NEWFONT also affects every following
+                // subitem in the row, so explicitly restore the normal font
+                // and color for non-hot cells instead of returning DODEFAULT.
+                HFONT font = hot && g_fontLink ? g_fontLink : g_fontBody;
+                if (font) SelectObject(draw->nmcd.hdc, font);
+                draw->clrText = hot ? C_GOLD : C_TEXT;
+                return CDRF_NEWFONT;
+            }
+            return CDRF_DODEFAULT;
         }
         if (header->idFrom == 0 && header->code == NM_DBLCLK) {
             NMITEMACTIVATE* activate = (NMITEMACTIVATE*)lp;
-            if ((header->hwndFrom == g_lists[0] ||
-                 header->hwndFrom == g_frozen[0]) && activate->iItem >= 0) {
-                HWND source = (HWND)header->hwndFrom;
+            if (header->hwndFrom == g_lists[0] && activate->iItem >= 0) {
                 LVITEMW item = {};
                 item.mask = LVIF_PARAM;
                 item.iItem = activate->iItem;
-                if (ListView_GetItem(source, &item)) {
+                if (ListView_GetItem(g_lists[0], &item)) {
                     ApplyVictimFilterFromSettlement((long long)item.lParam);
                 }
             }
             return 0;
         }
-        if ((header->hwndFrom == g_lists[0] || header->hwndFrom == g_frozen[0]) &&
-            header->code == LVN_ITEMCHANGED) {
+        if (header->hwndFrom == g_lists[0] && header->code == LVN_ITEMCHANGED) {
             NMLISTVIEW* change = (NMLISTVIEW*)lp;
             if ((change->uChanged & LVIF_STATE) &&
-                (change->uNewState & LVIS_SELECTED) && change->iItem >= 0 &&
-                !g_syncingSelection) {
-                HWND source = (HWND)header->hwndFrom;
-                HWND other = (source == g_lists[0]) ? g_frozen[0] : g_lists[0];
-                g_syncingSelection = true;
-                int old = ListView_GetNextItem(other, -1, LVNI_SELECTED);
-                if (old >= 0 && old != change->iItem) {
-                    ListView_SetItemState(other, old, 0,
-                        LVIS_SELECTED | LVIS_FOCUSED);
-                }
-                ListView_SetItemState(other, change->iItem,
-                    LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-                g_syncingSelection = false;
+                (change->uNewState & LVIS_SELECTED) && change->iItem >= 0) {
                 LVITEMW item = {};
                 item.mask = LVIF_PARAM;
                 item.iItem = change->iItem;
-                if (ListView_GetItem(source, &item)) {
+                if (ListView_GetItem(g_lists[0], &item)) {
                     LoadBreakdown((long long)item.lParam);
                 }
-            }
-            return 0;
-        }
-        if ((header->hwndFrom == g_lists[1] || header->hwndFrom == g_frozen[1]) &&
-            header->code == LVN_ITEMCHANGED) {
-            NMLISTVIEW* change = (NMLISTVIEW*)lp;
-            if ((change->uChanged & LVIF_STATE) &&
-                (change->uNewState & LVIS_SELECTED) && change->iItem >= 0 &&
-                !g_syncingSelection) {
-                HWND source = (HWND)header->hwndFrom;
-                HWND other = (source == g_lists[1]) ? g_frozen[1] : g_lists[1];
-                g_syncingSelection = true;
-                int old = ListView_GetNextItem(other, -1, LVNI_SELECTED);
-                if (old >= 0 && old != change->iItem) {
-                    ListView_SetItemState(other, old, 0,
-                        LVIS_SELECTED | LVIS_FOCUSED);
-                }
-                ListView_SetItemState(other, change->iItem,
-                    LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-                g_syncingSelection = false;
             }
             return 0;
         }
