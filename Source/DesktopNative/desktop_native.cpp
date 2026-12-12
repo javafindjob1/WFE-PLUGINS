@@ -2312,10 +2312,13 @@ void PositionHistoryDrawer() {
     GetClientRect(g_main, &client);
     POINT origin = { 0, 0 };
     ClientToScreen(g_main, &origin);
-    int width = S(400);
-    int top = origin.y + S(56);
-    MoveWindow(g_histDrawer, origin.x + client.right - width, top, width,
-        origin.y + client.bottom - top, TRUE);
+    int clientWidth = client.right - client.left;
+    int clientHeight = client.bottom - client.top;
+    int width = std::min(S(560), std::max(S(360), clientWidth - S(80)));
+    int height = std::min(S(620), std::max(S(300), clientHeight - S(80)));
+    int left = origin.x + (clientWidth - width) / 2;
+    int top = origin.y + (clientHeight - height) / 2;
+    MoveWindow(g_histDrawer, left, top, width, height, TRUE);
 }
 
 void ToggleHistoryDrawer() {
@@ -2354,10 +2357,10 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
         StyleList(g_histList);
         SendMessageW(g_histList, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
-        AddColumn(g_histList, 0, L"时间", 96);
-        AddColumn(g_histList, 1, L"地图", 180);
-        AddColumn(g_histList, 2, L"死亡", 56);
-        AddColumn(g_histList, 3, L"事件", 56);
+        AddColumn(g_histList, 0, L"时间", 110);
+        AddColumn(g_histList, 1, L"地图", 260);
+        AddColumn(g_histList, 2, L"死亡", 64);
+        AddColumn(g_histList, 3, L"事件", 64);
         RefreshListHeader(g_histList);
         SendMessageW(title, WM_SETFONT, (WPARAM)g_fontTitle, TRUE);
         SendMessageW(closeButton, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
