@@ -1335,15 +1335,14 @@ void CreateControls(HWND parent) {
 
     WNDCLASSEXW drawerClass = {};
     drawerClass.cbSize = sizeof(drawerClass);
-    drawerClass.style = CS_DROPSHADOW;
     drawerClass.lpfnWndProc = HistoryDrawerProc;
     drawerClass.hInstance = g_instance;
     drawerClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    drawerClass.hbrBackground = g_brPanel;
+    drawerClass.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     drawerClass.lpszClassName = L"DDHHistoryDrawer";
     RegisterClassExW(&drawerClass);
-    g_histDrawer = CreateWindowExW(WS_EX_TOOLWINDOW, L"DDHHistoryDrawer", L"",
-        WS_POPUP, 0, 0, S(400), S(400),
+    g_histDrawer = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHHistoryDrawer", L"历史",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, S(560), S(700),
         parent, nullptr, g_instance, nullptr);
     ShowWindow(g_histDrawer, SW_HIDE);
 
@@ -2336,18 +2335,8 @@ void ToggleHistoryDrawer() {
 }
 
 LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    static HWND title = nullptr;
-    static HWND closeButton = nullptr;
     switch (msg) {
-    case WM_CREATE: {
-        int corner = 2; // DWMWCP_ROUND
-        DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
-        title = CreateWindowExW(0, L"STATIC", L"历史会话",
-            WS_CHILD | WS_VISIBLE | SS_LEFT,
-            0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
-        closeButton = CreateWindowExW(0, L"BUTTON", L"×",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_HIST_CLOSE, g_instance, nullptr);
+    case WM_CREATE:
         g_histList = CreateWindowExW(0, WC_LISTVIEW, L"",
             WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER,
             0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
@@ -2358,51 +2347,14 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         AddColumn(g_histList, 2, L"死亡", 64);
         AddColumn(g_histList, 3, L"事件", 64);
         RefreshListHeader(g_histList);
-        SendMessageW(title, WM_SETFONT, (WPARAM)g_fontTitle, TRUE);
-        SendMessageW(closeButton, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
         return 0;
-    }
-    case WM_SIZE: {
-        int width = LOWORD(lp);
-        int height = HIWORD(lp);
-        HRGN region = CreateRoundRectRgn(0, 0, width + 1, height + 1, S(16), S(16));
-        SetWindowRgn(hwnd, region, TRUE);
-        MoveWindow(title, S(16), S(12), width - S(72), S(30), TRUE);
-        MoveWindow(closeButton, width - S(46), S(10), S(32), S(28), TRUE);
-        MoveWindow(g_histList, S(10), S(50), width - S(20), height - S(60), TRUE);
+    case WM_SIZE:
+        MoveWindow(g_histList, S(16), S(16), LOWORD(lp) - S(32),
+            HIWORD(lp) - S(32), TRUE);
         return 0;
-    }
-    case WM_PAINT: {
-        PAINTSTRUCT ps = {};
-        HDC dc = BeginPaint(hwnd, &ps);
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        FillRect(dc, &rc, g_brPanel);
-        HPEN pen = CreatePen(PS_SOLID, 1, RGB(224, 224, 224));
-        HGDIOBJ oldPen = SelectObject(dc, pen);
-        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, rc.left, rc.top, rc.right - 1, rc.bottom - 1, S(16), S(16));
-        SelectObject(dc, oldBrush);
-        SelectObject(dc, oldPen);
-        DeleteObject(pen);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    case WM_CTLCOLORSTATIC: {
-        HDC dc = (HDC)wp;
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, C_TEXT);
-        return (LRESULT)g_brPanel;
-    }
-    case WM_DRAWITEM:
-        DrawOwnerButton((DRAWITEMSTRUCT*)lp);
-        return TRUE;
-    case WM_COMMAND:
-        if (LOWORD(wp) == ID_HIST_CLOSE) {
-            ShowWindow(hwnd, SW_HIDE);
-            g_histOpen = false;
-            return 0;
-        }
+    case WM_CLOSE:
+        ShowWindow(hwnd, SW_HIDE);
+        g_histOpen = false;
         return 0;
     case WM_NOTIFY: {
         NMHDR* header = (NMHDR*)lp;
@@ -2419,8 +2371,6 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    case WM_ERASEBKGND:
-        return 1;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
