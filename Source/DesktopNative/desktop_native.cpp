@@ -3992,13 +3992,15 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return CDRF_NOTIFYSUBITEMDRAW;
             }
             if (draw->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
-                if ((int)draw->nmcd.dwItemSpec == g_hotEventItem &&
-                    draw->iSubItem == g_hotEventSub && g_fontLink) {
-                    SelectObject(draw->nmcd.hdc, g_fontLink);
-                    draw->clrText = C_GOLD;
-                    return CDRF_NEWFONT;
-                }
-                return CDRF_DODEFAULT;
+                bool hot = (int)draw->nmcd.dwItemSpec == g_hotEventItem &&
+                    draw->iSubItem == g_hotEventSub;
+                // A subitem-level CDRF_NEWFONT also affects every following
+                // subitem in the row, so explicitly restore the normal font
+                // and color for non-hot cells instead of returning DODEFAULT.
+                HFONT font = hot && g_fontLink ? g_fontLink : g_fontBody;
+                if (font) SelectObject(draw->nmcd.hdc, font);
+                draw->clrText = hot ? C_GOLD : C_TEXT;
+                return CDRF_NEWFONT;
             }
             return CDRF_DODEFAULT;
         }
