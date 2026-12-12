@@ -158,6 +158,8 @@ HWND g_lists[3] = { nullptr, nullptr, nullptr };
 HWND g_frozen[2] = { nullptr, nullptr };
 // One shared horizontal scrollbar per frozen table, spanning the full width.
 HWND g_hbar[2] = { nullptr, nullptr };
+// Invisible 2px seam covers that copy the adjacent row background.
+HWND g_seam[2] = { nullptr, nullptr };
 HWND g_pageLabel = nullptr;
 HWND g_prev = nullptr;
 HWND g_next = nullptr;
@@ -1458,6 +1460,26 @@ LRESULT CALLBACK ListFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 FillRect(dc, &body, bodyBrush);
                 DeleteObject(headBrush);
                 DeleteObject(bodyBrush);
+                if (frozen) {
+                    // Match selected row backgrounds across the seam so the
+                    // boundary stays invisible even on the selected row.
+                    HBRUSH selBrush = CreateSolidBrush(C_SEL);
+                    for (int item = -1; ;) {
+                        item = ListView_GetNextItem(hwnd, item, LVNI_SELECTED);
+                        if (item < 0) break;
+                        RECT ir = {};
+                        if (!ListView_GetItemRect(hwnd, item, &ir, LVIR_BOUNDS)) {
+                            continue;
+                        }
+                        RECT sel = seam;
+                        sel.top = rc.top + 1 + ir.top;
+                        sel.bottom = rc.top + 1 + ir.bottom;
+                        if (sel.top < headerBottom) sel.top = headerBottom;
+                        if (sel.bottom > rc.bottom - 1) sel.bottom = rc.bottom - 1;
+                        if (sel.bottom > sel.top) FillRect(dc, &sel, selBrush);
+                    }
+                    DeleteObject(selBrush);
+                }
             }
             ReleaseDC(hwnd, dc);
         }
@@ -1470,6 +1492,38 @@ void StyleListFrame(HWND list) {
     if (!list) return;
     SetWindowSubclass(list, ListFrameProc, 7, 0);
     RedrawWindow(list, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
+}
+
+LRESULT CALLBACK SeamProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCHITTEST:
+        return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps = {};
+        HDC dc = BeginPaint(hwnd, &ps);
+        int tab = hwnd == g_seam[1] ? 1 : 0;
+        HWND frozen = g_frozen[tab];
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        if (frozen && IsWindowVisible(frozen)) {
+            HDC src = GetDC(frozen);
+            if (src) {
+                RECT fr = {};
+                GetClientRect(frozen, &fr);
+                int sx = std::max(0, (int)fr.right - 10);
+                BitBlt(dc, 0, 0, 5, rc.bottom, src, sx, 0, SRCCOPY);
+                ReleaseDC(frozen, src);
+            }
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    }
+    (void)wp;
+    (void)lp;
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 void StyleList(HWND list) {
@@ -1961,6 +2015,17 @@ void CreateControls(HWND parent) {
             parent, nullptr, g_instance, nullptr);
         if (g_hbar[i]) SetWindowTheme(g_hbar[i], L"Explorer", nullptr);
     }
+    WNDCLASSEXW seamClass = {};
+    seamClass.cbSize = sizeof(seamClass);
+    seamClass.lpfnWndProc = SeamProc;
+    seamClass.hInstance = g_instance;
+    seamClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    seamClass.lpszClassName = L"DDHSeam";
+    RegisterClassExW(&seamClass);
+    for (int i = 0; i < 2; ++i) {
+        g_seam[i] = CreateWindowExW(0, L"DDHSeam", L"", WS_CHILD,
+            0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
+    }
     CreateListColumns();
     SetWindowSubclass(g_lists[1], EventListProc, 0, 0);
     SetWindowSubclass(g_frozen[1], EventListProc, 0, 0);
@@ -2045,6 +2110,7 @@ bool ListNeedsHScroll(HWND list) {
 }
 
 int g_paneScrollY[2] = { 0, 0 };
+int g_paneScrollX[2] = { 0, 0 };
 
 bool IsPaneScrollKey(WPARAM key) {
     return key == VK_UP || key == VK_DOWN || key == VK_PRIOR ||
@@ -2057,20 +2123,37 @@ void UpdateSharedHScroll(int tab) {
     HWND right = g_lists[tab];
     HWND bar = g_hbar[tab];
     if (!right || !bar) return;
-    POINT origin = {};
-    SendMessageW(right, LVM_GETORIGIN, 0, (LPARAM)&origin);
     RECT rc = {};
     GetClientRect(right, &rc);
     int page = std::max(1, (int)rc.right);
     int content = ListContentWidth(right);
+    int maxPos = std::max(0, content - page);
+    g_paneScrollX[tab] = std::clamp(g_paneScrollX[tab], 0, maxPos);
     SCROLLINFO si = {};
     si.cbSize = sizeof(si);
     si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
     si.nMin = 0;
     si.nMax = std::max(0, content - 1);
     si.nPage = page;
-    si.nPos = std::max(0, -(int)origin.x);
+    si.nPos = g_paneScrollX[tab];
     SetScrollInfo(bar, SB_CTL, &si, TRUE);
+}
+
+void SetPaneHScroll(int tab, int target) {
+    HWND right = g_lists[tab];
+    if (!right) return;
+    RECT rc = {};
+    GetClientRect(right, &rc);
+    int page = std::max(1, (int)rc.right);
+    int maxPos = std::max(0, ListContentWidth(right) - page);
+    int pos = std::clamp(target, 0, maxPos);
+    int delta = pos - g_paneScrollX[tab];
+    if (delta != 0) {
+        SendMessageW(right, LVM_SCROLL, (WPARAM)(int)delta, 0);
+        ShowScrollBar(right, SB_HORZ, FALSE);
+        g_paneScrollX[tab] = pos;
+    }
+    UpdateSharedHScroll(tab);
 }
 
 void SyncPaneScroll(HWND source) {
@@ -2104,6 +2187,14 @@ LRESULT CALLBACK PaneSyncProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR) {
     HWND partner = PanePartner(hwnd);
     bool frozen = IsFrozenPane(hwnd);
+    if (!g_syncingPaneScroll && msg == WM_MOUSEWHEEL &&
+        (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) &&
+        (hwnd == g_lists[0] || hwnd == g_lists[1])) {
+        int tab = hwnd == g_lists[1] ? 1 : 0;
+        int step = (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1) * S(80);
+        SetPaneHScroll(tab, g_paneScrollX[tab] + step);
+        return 0;
+    }
     if (frozen && partner && !g_syncingPaneScroll) {
         // The frozen pane has no scrollbar; send wheel and navigation input
         // to the right pane, which then drives the frozen pane.
@@ -2121,13 +2212,16 @@ LRESULT CALLBACK PaneSyncProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         }
     }
     LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_PAINT) {
+        if (hwnd == g_frozen[0] || hwnd == g_lists[0]) {
+            InvalidateRect(g_seam[0], nullptr, FALSE);
+        } else if (hwnd == g_frozen[1] || hwnd == g_lists[1]) {
+            InvalidateRect(g_seam[1], nullptr, FALSE);
+        }
+    }
     if (!g_syncingPaneScroll) {
         if (msg == WM_VSCROLL || msg == WM_MOUSEWHEEL) {
             SyncPaneScroll(hwnd);
-            if (!frozen && (hwnd == g_lists[0] || hwnd == g_lists[1])) {
-                ShowScrollBar(hwnd, SB_HORZ, FALSE);
-                UpdateSharedHScroll(hwnd == g_lists[1] ? 1 : 0);
-            }
         } else if (msg == WM_KEYDOWN && IsPaneScrollKey(wp)) {
             SyncPaneScroll(hwnd);
         } else if (msg == WM_SIZE && frozen) {
@@ -2177,6 +2271,7 @@ void Layout() {
         HWND frozen = g_frozen[tab];
         if (!right || !frozen) continue;
         int frozenW = FrozenPaneWidth(frozen);
+        int columns = std::max(0, frozenW - 2);
         int rightX = listX + frozenW - 1;
         int rightW = std::max(10, listW - frozenW + 1);
         int contentH = listH;
@@ -2213,7 +2308,21 @@ void Layout() {
                 listW, hbarH, TRUE);
             ShowWindow(g_hbar[tab],
                 (g_tab == tab && needH) ? SW_SHOW : SW_HIDE);
-            if (needH) UpdateSharedHScroll(tab);
+            SetPaneHScroll(tab, g_paneScrollX[tab]);
+        }
+        if (g_seam[tab]) {
+            POINT pt = { 0, 0 };
+            ClientToScreen(right, &pt);
+            ScreenToClient(g_main, &pt);
+            RECT rcl = {};
+            GetClientRect(right, &rcl);
+            // Cover the frozen pane's last pixel, its border, and the right
+            // pane's first few pixels of cell padding.
+            MoveWindow(g_seam[tab], pt.x - 2, pt.y, 5, rcl.bottom, TRUE);
+            SetWindowPos(g_seam[tab], HWND_TOP, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            ShowWindow(g_seam[tab], g_tab == tab ? SW_SHOW : SW_HIDE);
+            InvalidateRect(g_seam[tab], nullptr, FALSE);
         }
     }
     MoveWindow(g_lists[2], listX, listY, listW, listH, TRUE);
@@ -2355,9 +2464,13 @@ void UpdatePaneScrollBars(HWND right, HWND frozen) {
 }
 
 void FillSettlements() {
+    int keepX = g_paneScrollX[0];
     FillSettlementList(g_lists[0]);
     FillSettlementList(g_frozen[0]);
     g_paneScrollY[0] = 0;
+    g_paneScrollX[0] = 0;
+    SendMessageW(g_lists[0], LVM_SCROLL, (WPARAM)-100000, 0);
+    SetPaneHScroll(0, keepX);
     UpdatePaneScrollBars(g_lists[0], g_frozen[0]);
 }
 
@@ -2417,9 +2530,13 @@ void FillEvents() {
     g_hotEventList = nullptr;
     g_hotEventItem = -1;
     g_hotEventSub = -1;
+    int keepX = g_paneScrollX[1];
     FillEventList(g_lists[1]);
     FillEventList(g_frozen[1]);
     g_paneScrollY[1] = 0;
+    g_paneScrollX[1] = 0;
+    SendMessageW(g_lists[1], LVM_SCROLL, (WPARAM)-100000, 0);
+    SetPaneHScroll(1, keepX);
     UpdatePaneScrollBars(g_lists[1], g_frozen[1]);
 }
 
@@ -4208,9 +4325,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (tab < 0) break;
         HWND right = g_lists[tab];
         if (!right) return 0;
-        POINT origin = {};
-        if (!SendMessageW(right, LVM_GETORIGIN, 0, (LPARAM)&origin)) return 0;
-        int pos = std::max(0, -(int)origin.x);
+        int pos = g_paneScrollX[tab];
         RECT rc = {};
         GetClientRect(right, &rc);
         int page = std::max(1, (int)rc.right);
@@ -4247,12 +4362,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         target = std::clamp(target, 0, maxPos);
-        int delta = target - pos;
-        if (delta != 0) {
-            SendMessageW(right, LVM_SCROLL, (WPARAM)delta, 0);
-            ShowScrollBar(right, SB_HORZ, FALSE);
-            UpdateSharedHScroll(tab);
-        }
+        SetPaneHScroll(tab, target);
         return 0;
     }
     case WM_TIMER:
