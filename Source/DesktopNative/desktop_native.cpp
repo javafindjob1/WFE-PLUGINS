@@ -1232,6 +1232,12 @@ HWND CreateOwnerButton(HWND parent, int id, const wchar_t* text) {
         0, 0, 0, 0, parent, (HMENU)(INT_PTR)id, g_instance, nullptr);
 }
 
+HWND CreateOwnerTab(HWND parent, int id, const wchar_t* text) {
+    return CreateWindowExW(0, L"BUTTON", text,
+        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+        0, 0, 0, 0, parent, (HMENU)(INT_PTR)id, g_instance, nullptr);
+}
+
 void AddColumn(HWND list, int index, const wchar_t* text, int width) {
     LVCOLUMNW column = {};
     column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
@@ -1594,9 +1600,9 @@ void CreateControls(HWND parent) {
     g_winClose = CreateOwnerButton(parent, ID_WIN_CLOSE, L"×");
     g_statusBar = CreateLabel(parent, L"", SS_LEFT | SS_NOPREFIX);
 
-    g_nav[0] = CreateOwnerButton(parent, ID_NAV_SETTLE, Tr(L"tabs.deaths").c_str());
-    g_nav[1] = CreateOwnerButton(parent, ID_NAV_EVENT, Tr(L"tabs.events").c_str());
-    g_nav[2] = CreateOwnerButton(parent, ID_NAV_UNIT, Tr(L"tabs.units").c_str());
+    g_nav[0] = CreateOwnerTab(parent, ID_NAV_SETTLE, Tr(L"tabs.deaths").c_str());
+    g_nav[1] = CreateOwnerTab(parent, ID_NAV_EVENT, Tr(L"tabs.events").c_str());
+    g_nav[2] = CreateOwnerTab(parent, ID_NAV_UNIT, Tr(L"tabs.units").c_str());
 
     for (int i = 0; i < 3; ++i) {
         g_lists[i] = CreateWindowExW(0, WC_LISTVIEW, L"",
@@ -2287,33 +2293,32 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* item) {
 
     HDC dc = item->hDC;
     RECT rc = item->rcItem;
-    COLORREF background = pressed ? RGB(45, 40, 28) : C_PANEL;
-    HBRUSH brush = CreateSolidBrush(background);
-    FillRect(dc, &rc, brush);
-    DeleteObject(brush);
+    COLORREF background = C_PANEL;
+    if (selected) {
+        background = pressed ? RGB(0, 103, 192) : C_GOLD;
+    } else if (pressed) {
+        background = RGB(235, 235, 235);
+    }
+    HBRUSH parent = CreateSolidBrush(C_BG);
+    FillRect(dc, &rc, parent);
+    DeleteObject(parent);
 
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(86, 76, 48));
+    HBRUSH brush = CreateSolidBrush(background);
+    HPEN pen = CreatePen(PS_SOLID, 1, selected ? C_GOLD : RGB(214, 214, 214));
     HGDIOBJ oldPen = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, rc.left, rc.top, rc.right, rc.bottom);
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, S(8), S(8));
     SelectObject(dc, oldPen);
     SelectObject(dc, oldBrush);
+    DeleteObject(brush);
     DeleteObject(pen);
-
-    if (selected) {
-        RECT bar = { rc.left + S(6), rc.bottom - S(3), rc.right - S(6), rc.bottom - 1 };
-        HBRUSH gold = CreateSolidBrush(C_GOLD);
-        FillRect(dc, &bar, gold);
-        DeleteObject(gold);
-    }
 
     wchar_t text[128] = {};
     GetWindowTextW(item->hwndItem, text, _countof(text));
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, disabled ? RGB(92, 88, 78) : (selected ? C_GOLD : C_TEXT));
+    SetTextColor(dc, disabled ? C_MUTED : (selected ? RGB(255, 255, 255) : C_TEXT));
     HGDIOBJ oldFont = SelectObject(dc, g_fontBold);
     RECT textRc = rc;
-    if (selected) textRc.left += S(8);
     DrawTextW(dc, text, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SelectObject(dc, oldFont);
 }
