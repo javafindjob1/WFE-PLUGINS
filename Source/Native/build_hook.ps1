@@ -12,7 +12,7 @@ $dllName = 'UDamageWatcher.dll'
 $gitTag = 'dev'
 try { $gitTag = (& git -C $root rev-parse --short HEAD) } catch { }
 $gitDirty = ''
-try { if (& git -C $root status --porcelain Source/Native) { $gitDirty = '-dirty' } } catch { }
+try { if (& git -C $root status --porcelain .) { $gitDirty = '-dirty' } } catch { }
 $buildTag = "$gitTag$gitDirty " + (Get-Date -Format 'yyyy-MM-dd HH:mm')
 Set-Content -LiteralPath (Join-Path $root 'ddh_build.h') -Value ("#define DDH_BUILD_TAG `"$buildTag`"") -Encoding ASCII
 Set-Location $root
