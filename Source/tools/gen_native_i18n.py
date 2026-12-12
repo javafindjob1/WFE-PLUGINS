@@ -186,7 +186,7 @@ native = {
         "Morte {time} · Total {total} · Acertos {hits} · Golpe máximo {maxHit} · Pior 1 s {worst}",
     ],
     "native.searchCue": [
-        "搜索单位 / 类型码 / 地址，回车应用",
+        "搜索单位 / 类型码 / 地址",
         "Search unit / type code / address",
         "Поиск юнита / кода / адреса",
         "Sök enhet / typkod / adress",

@@ -105,6 +105,10 @@ enum ControlId {
 };
 
 const UINT_PTR TIMER_REFRESH = 1;
+const UINT_PTR TIMER_SEARCH = 2;
+const UINT_PTR TIMER_HOTCELL = 0x7F01;
+const UINT kSearchDelayMs = 400;
+const UINT WM_CLEAR_EVENT_FILTER = WM_APP + 0x51;
 
 HWND g_main = nullptr;
 HINSTANCE g_instance = nullptr;
@@ -122,6 +126,10 @@ std::wstring g_lastDataKey;
 
 struct EventFilter {
     bool active = false;
+    // Death-settlement drill-down filters a single unit instance by address;
+    // Ctrl+click in the event list filters by type code + illusion instead.
+    bool byAddress = false;
+    unsigned address = 0;
     std::wstring code;
     bool illusion = false;
     std::wstring label;
@@ -1627,7 +1635,22 @@ LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR);
 LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR);
+LRESULT CALLBACK EventHeaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR);
 void RefreshAll(HWND hwnd);
+
+void CommitSearchFromEdit() {
+    if (!g_search) return;
+    wchar_t buffer[512] = {};
+    GetWindowTextW(g_search, buffer, _countof(buffer));
+    std::wstring query = buffer;
+    if (query == g_query) return;
+    g_query = query;
+    g_settlePage = 0;
+    g_eventPage = 0;
+    g_lastDataKey.clear();
+    RefreshAll(g_main);
+}
 
 // Win11-style search field: rounded light surface, magnifier glyph and an
 // accent underline while focused. The real EDIT is a borderless child.
@@ -1717,8 +1740,31 @@ LRESULT CALLBACK SearchHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, TRUE);
         } else if (HIWORD(wp) == EN_CHANGE) {
             InvalidateRect(hwnd, nullptr, TRUE);
+            KillTimer(hwnd, TIMER_SEARCH);
+            SetTimer(hwnd, TIMER_SEARCH, kSearchDelayMs, nullptr);
         }
         return 0;
+    case WM_TIMER:
+        if (wp == TIMER_SEARCH) {
+            KillTimer(hwnd, TIMER_SEARCH);
+            CommitSearchFromEdit();
+            return 0;
+        }
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && g_search) {
+            POINT point = {};
+            GetCursorPos(&point);
+            ScreenToClient(hwnd, &point);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            if (GetWindowTextLengthW(g_search) > 0 &&
+                point.x >= rc.right - S(28) && point.x < rc.right) {
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
+        }
+        break;
     case WM_LBUTTONDOWN: {
         RECT rc;
         GetClientRect(hwnd, &rc);
@@ -1726,10 +1772,8 @@ LRESULT CALLBACK SearchHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_search && x >= rc.right - S(28) &&
             GetWindowTextLengthW(g_search) > 0) {
             SetWindowTextW(g_search, L"");
-            g_query.clear();
-            g_settlePage = 0;
-            g_eventPage = 0;
-            RefreshAll(g_main);
+            KillTimer(hwnd, TIMER_SEARCH);
+            CommitSearchFromEdit();
         }
         if (g_search) SetFocus(g_search);
         return 0;
@@ -1795,6 +1839,9 @@ void CreateControls(HWND parent) {
     }
     CreateListColumns();
     SetWindowSubclass(g_lists[1], EventListProc, 0, 0);
+    if (HWND eventHeader = ListView_GetHeader(g_lists[1])) {
+        SetWindowSubclass(eventHeader, EventHeaderProc, 1, 0);
+    }
     for (HWND list : g_lists) RefreshListHeader(list);
     ShowWindow(g_lists[1], SW_HIDE);
 
@@ -2447,20 +2494,14 @@ void ShowDetail(HWND owner, long long seq);
 LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR) {
     if (msg == WM_KEYDOWN && wp == VK_RETURN) {
-        wchar_t buffer[512] = {};
-        GetWindowTextW(hwnd, buffer, _countof(buffer));
-        g_query = buffer;
-        g_settlePage = 0;
-        g_eventPage = 0;
-        RefreshAll(g_main);
+        KillTimer(g_searchHost, TIMER_SEARCH);
+        CommitSearchFromEdit();
         return 0;
     }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
         SetWindowTextW(hwnd, L"");
-        g_query.clear();
-        g_settlePage = 0;
-        g_eventPage = 0;
-        RefreshAll(g_main);
+        KillTimer(g_searchHost, TIMER_SEARCH);
+        CommitSearchFromEdit();
         return 0;
     }
     if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE)) return 0;
@@ -2480,7 +2521,9 @@ std::string SqlQuotedUtf8(const std::wstring& value) {
 
 std::string EventFilterSql() {
     std::string sql;
-    if (g_victimFilter.active && !g_victimFilter.code.empty()) {
+    if (g_victimFilter.active && g_victimFilter.byAddress) {
+        sql += "AND victim=" + std::to_string(g_victimFilter.address) + " ";
+    } else if (g_victimFilter.active && !g_victimFilter.code.empty()) {
         sql += "AND lower(victim_code)=lower('" +
             SqlQuotedUtf8(g_victimFilter.code) + "') ";
         sql += "AND (CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END)=";
@@ -2547,11 +2590,56 @@ bool ApplyEventFilterFromRow(int itemIndex, int subItem) {
     return true;
 }
 
+// Death settlement drill-down: show this unit instance's events. Filtering by
+// address is exact; fall back to type code when the settlement has no address.
+bool ApplyVictimFilterFromSettlement(long long seq) {
+    const Settlement* row = nullptr;
+    for (const Settlement& candidate : g_settlements) {
+        if (candidate.seq == seq) {
+            row = &candidate;
+            break;
+        }
+    }
+    if (!row) return false;
+
+    EventFilter filter;
+    filter.active = true;
+    if (row->victim != 0) {
+        filter.byAddress = true;
+        filter.address = row->victim;
+    } else if (!row->code.empty()) {
+        filter.code = row->code;
+    } else {
+        return false;
+    }
+    filter.label = DisplayUnitName(row->name, row->code);
+    if (filter.label.empty()) filter.label = Fmt(L"0x%08X", row->victim);
+
+    g_victimFilter = filter;
+    g_eventPage = 0;
+    g_hotEventItem = -1;
+    g_hotEventSub = -1;
+    g_lastDataKey.clear();
+    ShowTab(1);
+    RefreshAll(g_main);
+    InvalidateEventHeader();
+    return true;
+}
+
 void SetEventHotCell(int item, int sub) {
+    HWND list = g_lists[1];
+    // Poll while a link is hot so releasing Ctrl (without moving the mouse)
+    // removes the blue underline and the hand cursor promptly.
+    if (list) {
+        if (item >= 0) {
+            SetTimer(list, TIMER_HOTCELL, 100, nullptr);
+        } else {
+            KillTimer(list, TIMER_HOTCELL);
+        }
+    }
     if (item == g_hotEventItem && sub == g_hotEventSub) return;
     g_hotEventItem = item;
     g_hotEventSub = sub;
-    HWND list = g_lists[1];
     if (!list) return;
     // Do not call ListView_RedrawItems from a mouse handler; invalidating the
     // list is enough and avoids re-entering COMCTL32 paint code.
@@ -2599,6 +2687,55 @@ RECT EventChipRect(HWND header, int column, const std::wstring& label) {
     chip.bottom = item.bottom - S(2);
     chip.top = chip.bottom - chipHeight;
     return chip;
+}
+
+bool EventChipHit(HWND header, POINT point, bool* victim) {
+    if (g_victimFilter.active) {
+        RECT chip = EventChipRect(header, 1, g_victimFilter.label);
+        if (PtInRect(&chip, point)) {
+            if (victim) *victim = true;
+            return true;
+        }
+    }
+    if (g_sourceFilter.active) {
+        RECT chip = EventChipRect(header, 2, g_sourceFilter.label);
+        if (PtInRect(&chip, point)) {
+            if (victim) *victim = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The header's click notification is HDN_ITEMCLICK, but handling the button
+// message here gives us exact client coordinates and lets a chip click win
+// over the default column click.
+LRESULT CALLBACK EventHeaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR) {
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+        msg == WM_LBUTTONDBLCLK) {
+        POINT point = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        bool victim = false;
+        if (EventChipHit(hwnd, point, &victim)) {
+            // Swallow the press so the header does not enter its pressed /
+            // column-click path, then clear the filter after returning.
+            if (msg == WM_LBUTTONUP) {
+                PostMessageW(g_main, WM_CLEAR_EVENT_FILTER, victim ? 1 : 0, 0);
+            }
+            return 0;
+        }
+    } else if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
+        POINT point = {};
+        GetCursorPos(&point);
+        ScreenToClient(hwnd, &point);
+        bool victim = false;
+        if (EventChipHit(hwnd, point, &victim)) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+    }
+    (void)wp;
+    return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 void DrawEventFilterChip(HDC dc, HWND header, int column, const std::wstring& label) {
@@ -2662,19 +2799,10 @@ bool HandleEventHeaderClick() {
     POINT point = {};
     GetCursorPos(&point);
     ScreenToClient(header, &point);
-    if (g_victimFilter.active) {
-        RECT chip = EventChipRect(header, 1, g_victimFilter.label);
-        if (PtInRect(&chip, point)) {
-            ClearEventFilter(true);
-            return true;
-        }
-    }
-    if (g_sourceFilter.active) {
-        RECT chip = EventChipRect(header, 2, g_sourceFilter.label);
-        if (PtInRect(&chip, point)) {
-            ClearEventFilter(false);
-            return true;
-        }
+    bool victim = false;
+    if (EventChipHit(header, point, &victim)) {
+        ClearEventFilter(victim);
+        return true;
     }
     return false;
 }
@@ -2697,10 +2825,40 @@ LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         g_eventListTracking = false;
         SetEventHotCell(-1, -1);
         break;
+    case WM_TIMER:
+        if (wp == TIMER_HOTCELL) {
+            if (!(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+                SetEventHotCell(-1, -1);
+                break;
+            }
+            POINT point = {};
+            GetCursorPos(&point);
+            ScreenToClient(hwnd, &point);
+            LVHITTESTINFO hit = {};
+            hit.pt = point;
+            ListView_SubItemHitTest(hwnd, &hit);
+            if (hit.iItem >= 0 && (hit.iSubItem == 1 || hit.iSubItem == 2)) {
+                SetEventHotCell(hit.iItem, hit.iSubItem);
+            } else {
+                SetEventHotCell(-1, -1);
+            }
+            break;
+        }
+        break;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && g_hotEventSub >= 0) {
-            SetCursor(LoadCursorW(nullptr, IDC_HAND));
-            return TRUE;
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT point = {};
+            GetCursorPos(&point);
+            ScreenToClient(hwnd, &point);
+            LVHITTESTINFO hit = {};
+            hit.pt = point;
+            ListView_SubItemHitTest(hwnd, &hit);
+            bool linkable = hit.iItem >= 0 &&
+                (hit.iSubItem == 1 || hit.iSubItem == 2);
+            if (linkable && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
         }
         break;
     case WM_NOTIFY: {
@@ -2709,7 +2867,10 @@ LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             if (header->code == NM_CUSTOMDRAW) {
                 return DrawEventHeader((NMCUSTOMDRAW*)lp);
             }
-            if (header->code == NM_CLICK && HandleEventHeaderClick()) {
+            // Header clicks are HDN_ITEMCLICK (0U-322 in Unicode builds), not
+            // the list view's NM_CLICK (0U-2); accept both as a fallback.
+            if ((header->code == HDN_ITEMCLICK || header->code == NM_CLICK) &&
+                HandleEventHeaderClick()) {
                 return 0;
             }
         }
@@ -3684,6 +3845,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         PositionHistoryDrawer();
         if (g_settingsDrawer && IsWindowVisible(g_settingsDrawer)) PositionSettingsDrawer();
         return 0;
+    case WM_CLEAR_EVENT_FILTER:
+        ClearEventFilter(wp != 0);
+        return 0;
     case WM_TIMER:
         if (wp == TIMER_REFRESH && g_session.empty() && CanAutoRefresh()) {
             RefreshAll(hwnd);
@@ -3845,7 +4009,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 item.mask = LVIF_PARAM;
                 item.iItem = activate->iItem;
                 if (ListView_GetItem(g_lists[0], &item)) {
-                    ShowDetail(hwnd, (long long)item.lParam);
+                    ApplyVictimFilterFromSettlement((long long)item.lParam);
                 }
             }
             return 0;
