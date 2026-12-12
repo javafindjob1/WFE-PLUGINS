@@ -120,6 +120,18 @@ std::wstring g_session;
 std::wstring g_activeSession;
 std::wstring g_lastDataKey;
 
+struct EventFilter {
+    bool active = false;
+    std::wstring code;
+    bool illusion = false;
+    std::wstring label;
+};
+EventFilter g_victimFilter;
+EventFilter g_sourceFilter;
+int g_hotEventItem = -1;
+int g_hotEventSub = -1;
+bool g_eventListTracking = false;
+
 HWND g_title = nullptr;
 HWND g_status = nullptr;
 HWND g_meta = nullptr;
@@ -178,6 +190,7 @@ HWND g_bdList = nullptr;
 HFONT g_fontTitle = nullptr;
 HFONT g_fontBody = nullptr;
 HFONT g_fontBold = nullptr;
+HFONT g_fontLink = nullptr;
 HBRUSH g_brBg = nullptr;
 HBRUSH g_brPanel = nullptr;
 HBRUSH g_brEdit = nullptr;
@@ -443,6 +456,29 @@ std::wstring LowerText(const std::wstring& text) {
     std::wstring out = text;
     for (wchar_t& ch : out) ch = (wchar_t)towlower(ch);
     return out;
+}
+
+// "星神" becomes "%星%神%" so it matches "星之真神".
+std::wstring BuildLikePattern(const std::wstring& raw) {
+    std::wstring term = TrimText(raw);
+    std::wstring pattern = L"%";
+    for (wchar_t ch : term) {
+        if (ch == L'%' || ch == L'_' || ch == L'\\') pattern += L'\\';
+        pattern += ch;
+        pattern += L'%';
+    }
+    return pattern;
+}
+
+bool LooseMatch(const std::wstring& loweredText, const std::wstring& loweredTerm) {
+    if (loweredTerm.empty()) return true;
+    size_t pos = 0;
+    for (wchar_t ch : loweredTerm) {
+        size_t found = loweredText.find(ch, pos);
+        if (found == std::wstring::npos) return false;
+        pos = found + 1;
+    }
+    return true;
 }
 
 // Matches Wc3Text.Clean: strip |cAARRGGBB / |r style codes, then Trim.
@@ -918,26 +954,27 @@ Metrics ComputeMetrics(const std::wstring& session, unsigned victim,
 
 bool LoadSettlements(const std::wstring& session, const std::wstring& query,
     int page, std::vector<Settlement>& rows, int& total) {
+    std::wstring pattern = BuildLikePattern(query);
     const char* where =
         "WHERE x.session_id=?1 AND "
-        "(?2='' OR instr(lower(COALESCE(x.victim_name,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(x.victim_code,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(x.fatal_source_name,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(x.fatal_source_code,'')),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',x.victim)),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',x.fatal_source)),lower(?2))>0 "
+        "(COALESCE(x.victim_name,'') LIKE ?2 ESCAPE '\\' "
+        "OR COALESCE(x.victim_code,'') LIKE ?2 ESCAPE '\\' "
+        "OR COALESCE(x.fatal_source_name,'') LIKE ?2 ESCAPE '\\' "
+        "OR COALESCE(x.fatal_source_code,'') LIKE ?2 ESCAPE '\\' "
+        "OR printf('0x%08X',x.victim) LIKE ?2 ESCAPE '\\' "
+        "OR printf('0x%08X',x.fatal_source) LIKE ?2 ESCAPE '\\' "
         "OR EXISTS(SELECT 1 FROM game_units u "
         "          WHERE u.session_id=x.session_id "
         "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(x.victim_code,'')) "
-        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
-        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0)) "
+        "            AND (COALESCE(u.name,'') LIKE ?2 ESCAPE '\\' "
+        "              OR COALESCE(u.title,'') LIKE ?2 ESCAPE '\\')) "
         "OR EXISTS(SELECT 1 FROM game_units u "
         "          WHERE u.session_id=x.session_id "
         "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(x.fatal_source_code,'')) "
-        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
-        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0))) ";
+        "            AND (COALESCE(u.name,'') LIKE ?2 ESCAPE '\\' "
+        "              OR COALESCE(u.title,'') LIKE ?2 ESCAPE '\\'))) ";
     std::string countSql = std::string("SELECT COUNT(*) FROM game_settlements x ") + where + ";";
-    total = CountQuery(countSql.c_str(), session, query);
+    total = CountQuery(countSql.c_str(), session, pattern);
     int maxPage = total <= 0 ? 0 : (total - 1) / 200;
     if (page > maxPage) page = maxPage;
     if (page < 0) page = 0;
@@ -950,7 +987,7 @@ bool LoadSettlements(const std::wstring& session, const std::wstring& query,
     sqlite3_stmt* stmt = nullptr;
     if (!Prepare(sql.c_str(), &stmt)) return false;
     BindText(stmt, 1, session);
-    BindText(stmt, 2, query);
+    BindText(stmt, 2, pattern);
     sqlite3_bind_int(stmt, 3, page * 200);
     rows.clear();
     while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -988,16 +1025,17 @@ std::vector<std::wstring> MatchingUnitCodes(const std::wstring& session,
     const std::wstring& query) {
     std::vector<std::wstring> codes;
     if (query.empty() || !g_db) return codes;
+    std::wstring pattern = BuildLikePattern(query);
     sqlite3_stmt* stmt = nullptr;
     const char* sql =
         "SELECT DISTINCT upper(trim(type_code)) FROM game_units WHERE session_id=?1 "
-        "AND (instr(lower(COALESCE(name,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(title,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(title,'') || ' ' || COALESCE(name,'')),lower(?2))>0) "
+        "AND (COALESCE(name,'') LIKE ?2 ESCAPE '\\' "
+        "OR COALESCE(title,'') LIKE ?2 ESCAPE '\\' "
+        "OR (COALESCE(title,'') || ' ' || COALESCE(name,'')) LIKE ?2 ESCAPE '\\') "
         "LIMIT 200;";
     if (!Prepare(sql, &stmt)) return codes;
     BindText(stmt, 1, session);
-    BindText(stmt, 2, query);
+    BindText(stmt, 2, pattern);
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         std::wstring code = ColText(stmt, 0);
         if (!code.empty()) codes.push_back(code);
@@ -1023,23 +1061,27 @@ std::string BuildUnitCodeFilter(const std::vector<std::wstring>& codes) {
            "OR upper(COALESCE(source_code,'')) IN (" + list + ") ";
 }
 
+std::string EventFilterSql();
+
 bool LoadEvents(const std::wstring& session, const std::wstring& query,
     int page, std::vector<EventRow>& rows, int& total) {
     // The display resolves titles from the unit snapshot, so the search must
     // match game_units name/title as well as the stored event names.
+    std::wstring pattern = BuildLikePattern(query);
     std::string unitFilter = BuildUnitCodeFilter(MatchingUnitCodes(session, query));
     std::string where =
         "WHERE session_id=?1 AND "
-        "(?2='' OR instr(lower(COALESCE(victim_name,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(victim_code,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(source_name,'')),lower(?2))>0 "
-        "OR instr(lower(COALESCE(source_code,'')),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',victim)),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0 ";
+        "(COALESCE(victim_name,'') LIKE ?2 ESCAPE '\\' "
+        "OR COALESCE(victim_code,'') LIKE ?2 ESCAPE '\\' "
+        "OR COALESCE(source_name,'') LIKE ?2 ESCAPE '\\' "
+        "OR COALESCE(source_code,'') LIKE ?2 ESCAPE '\\' "
+        "OR printf('0x%08X',victim) LIKE ?2 ESCAPE '\\' "
+        "OR printf('0x%08X',source) LIKE ?2 ESCAPE '\\' ";
     where += unitFilter;
     where += ") ";
+    where += EventFilterSql();
     std::string countSql = std::string("SELECT COUNT(*) FROM game_events ") + where + ";";
-    total = CountQuery(countSql.c_str(), session, query);
+    total = CountQuery(countSql.c_str(), session, pattern);
     int maxPage = total <= 0 ? 0 : (total - 1) / 500;
     if (page > maxPage) page = maxPage;
     if (page < 0) page = 0;
@@ -1054,7 +1096,7 @@ bool LoadEvents(const std::wstring& session, const std::wstring& query,
     sqlite3_stmt* stmt = nullptr;
     if (!Prepare(sql.c_str(), &stmt)) return false;
     BindText(stmt, 1, session);
-    BindText(stmt, 2, query);
+    BindText(stmt, 2, pattern);
     sqlite3_bind_int(stmt, 3, page * 500);
     rows.clear();
     while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -1162,10 +1204,10 @@ void BuildUnitView(const std::wstring& query) {
         if (!row.illusion && row.locust &&
             !illusionCodes.count(LowerText(TrimText(row.code)))) continue;
         if (!term.empty()) {
-            bool match = LowerText(row.name).find(term) != std::wstring::npos ||
-                LowerText(row.title).find(term) != std::wstring::npos ||
-                LowerText(row.code).find(term) != std::wstring::npos ||
-                LowerText(Fmt(L"0x%08X", row.addr)).find(term) != std::wstring::npos;
+            bool match = LooseMatch(LowerText(row.name), term) ||
+                LooseMatch(LowerText(row.title), term) ||
+                LooseMatch(LowerText(row.code), term) ||
+                LooseMatch(LowerText(Fmt(L"0x%08X", row.addr)), term);
             if (!match) continue;
         }
         g_unitView.push_back(row);
@@ -1295,9 +1337,14 @@ void RecreateFonts() {
     if (g_fontTitle) DeleteObject(g_fontTitle);
     if (g_fontBody) DeleteObject(g_fontBody);
     if (g_fontBold) DeleteObject(g_fontBold);
+    if (g_fontLink) DeleteObject(g_fontLink);
     g_fontTitle = makeFont(15, true);
     g_fontBody = makeFont(9, false);
     g_fontBold = makeFont(9, true);
+    g_fontLink = CreateFontW(-MulDiv(9, (int)g_dpi, 72), 0, 0, 0,
+        FW_NORMAL, FALSE, TRUE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
 }
 
 void ApplyFonts() {
@@ -1578,6 +1625,9 @@ void CreateListColumns() {
 
 LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR);
+LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR);
+void RefreshAll(HWND hwnd);
 
 // Win11-style search field: rounded light surface, magnifier glyph and an
 // accent underline while focused. The real EDIT is a borderless child.
@@ -1587,7 +1637,7 @@ LRESULT CALLBACK SearchHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_search) {
             int width = LOWORD(lp);
             int height = HIWORD(lp);
-            MoveWindow(g_search, S(30), S(5), std::max(10, width - S(38)),
+            MoveWindow(g_search, S(30), S(5), std::max(10, width - S(58)),
                 std::max(10, height - S(10)), TRUE);
         }
         InvalidateRect(hwnd, nullptr, TRUE);
@@ -1633,6 +1683,20 @@ LRESULT CALLBACK SearchHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SelectObject(dc, oldIconPen);
         DeleteObject(icon);
 
+        if (g_search && GetWindowTextLengthW(g_search) > 0) {
+            int bx = rc.right - S(14);
+            int by = (rc.top + rc.bottom) / 2;
+            int d = S(4);
+            HPEN clearPen = CreatePen(PS_SOLID, std::max(1, S(1)), RGB(120, 120, 120));
+            HGDIOBJ oldClear = SelectObject(dc, clearPen);
+            MoveToEx(dc, bx - d, by - d, nullptr);
+            LineTo(dc, bx + d + 1, by + d + 1);
+            MoveToEx(dc, bx + d, by - d, nullptr);
+            LineTo(dc, bx - d - 1, by + d + 1);
+            SelectObject(dc, oldClear);
+            DeleteObject(clearPen);
+        }
+
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1651,11 +1715,25 @@ LRESULT CALLBACK SearchHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (HIWORD(wp) == EN_KILLFOCUS) {
             g_searchFocused = false;
             InvalidateRect(hwnd, nullptr, TRUE);
+        } else if (HIWORD(wp) == EN_CHANGE) {
+            InvalidateRect(hwnd, nullptr, TRUE);
         }
         return 0;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDOWN: {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int x = GET_X_LPARAM(lp);
+        if (g_search && x >= rc.right - S(28) &&
+            GetWindowTextLengthW(g_search) > 0) {
+            SetWindowTextW(g_search, L"");
+            g_query.clear();
+            g_settlePage = 0;
+            g_eventPage = 0;
+            RefreshAll(g_main);
+        }
         if (g_search) SetFocus(g_search);
         return 0;
+    }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -1716,6 +1794,7 @@ void CreateControls(HWND parent) {
         StyleList(g_lists[i]);
     }
     CreateListColumns();
+    SetWindowSubclass(g_lists[1], EventListProc, 0, 0);
     for (HWND list : g_lists) RefreshListHeader(list);
     ShowWindow(g_lists[1], SW_HIDE);
 
@@ -1914,6 +1993,8 @@ void FillSettlements() {
 }
 
 void FillEvents() {
+    g_hotEventItem = -1;
+    g_hotEventSub = -1;
     SendMessageW(g_lists[1], WM_SETREDRAW, FALSE, 0);
     HWND list = g_lists[1];
     ListView_DeleteAllItems(list);
@@ -2386,6 +2467,258 @@ LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+std::string SqlQuotedUtf8(const std::wstring& value) {
+    std::string utf8 = ToU8(value);
+    std::string escaped;
+    escaped.reserve(utf8.size());
+    for (char ch : utf8) {
+        if (ch == '\'') escaped += "''";
+        else escaped += ch;
+    }
+    return escaped;
+}
+
+std::string EventFilterSql() {
+    std::string sql;
+    if (g_victimFilter.active && !g_victimFilter.code.empty()) {
+        sql += "AND lower(victim_code)=lower('" +
+            SqlQuotedUtf8(g_victimFilter.code) + "') ";
+        sql += "AND (CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END)=";
+        sql += g_victimFilter.illusion ? "1 " : "0 ";
+    }
+    if (g_sourceFilter.active && !g_sourceFilter.code.empty()) {
+        sql += "AND lower(source_code)=lower('" +
+            SqlQuotedUtf8(g_sourceFilter.code) + "') ";
+        sql += "AND (CASE WHEN (unit_flags & 4)<>0 THEN 1 ELSE 0 END)=";
+        sql += g_sourceFilter.illusion ? "1 " : "0 ";
+    }
+    return sql;
+}
+
+void InvalidateEventHeader() {
+    HWND header = g_lists[1] ? ListView_GetHeader(g_lists[1]) : nullptr;
+    if (header) InvalidateRect(header, nullptr, TRUE);
+}
+
+void ClearEventFilter(bool victim) {
+    EventFilter& filter = victim ? g_victimFilter : g_sourceFilter;
+    if (!filter.active) return;
+    filter = EventFilter();
+    g_eventPage = 0;
+    g_lastDataKey.clear();
+    RefreshAll(g_main);
+    InvalidateEventHeader();
+}
+
+bool ApplyEventFilterFromRow(int itemIndex, int subItem) {
+    LVITEMW item = {};
+    item.mask = LVIF_PARAM;
+    item.iItem = itemIndex;
+    if (!ListView_GetItem(g_lists[1], &item)) return false;
+    long long seq = (long long)item.lParam;
+    const EventRow* row = nullptr;
+    for (const EventRow& candidate : g_events) {
+        if (candidate.seq == seq) {
+            row = &candidate;
+            break;
+        }
+    }
+    if (!row) return false;
+    bool victim = subItem == 1;
+    const std::wstring& code = victim ? row->victimCode : row->sourceCode;
+    if (code.empty()) return false;
+    EventFilter& filter = victim ? g_victimFilter : g_sourceFilter;
+    filter.active = true;
+    filter.code = code;
+    filter.illusion = victim ? row->victimIllusion : row->sourceIllusion;
+    std::wstring label = victim
+        ? DisplayUnitName(row->victimName, row->victimCode)
+        : DisplayUnitName(row->sourceName, row->sourceCode);
+    if (label.empty()) {
+        label = Fmt(L"0x%08X", victim ? row->victim : row->source);
+    }
+    filter.label = label;
+    g_eventPage = 0;
+    g_hotEventItem = -1;
+    g_hotEventSub = -1;
+    g_lastDataKey.clear();
+    RefreshAll(g_main);
+    InvalidateEventHeader();
+    return true;
+}
+
+void SetEventHotCell(int item, int sub) {
+    if (item == g_hotEventItem && sub == g_hotEventSub) return;
+    g_hotEventItem = item;
+    g_hotEventSub = sub;
+    HWND list = g_lists[1];
+    if (!list) return;
+    // Do not call ListView_RedrawItems from a mouse handler; invalidating the
+    // list is enough and avoids re-entering COMCTL32 paint code.
+    InvalidateRect(list, nullptr, FALSE);
+}
+
+void UpdateEventHotCell(HWND list, int x, int y) {
+    if (!(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+        SetEventHotCell(-1, -1);
+        return;
+    }
+    LVHITTESTINFO hit = {};
+    hit.pt.x = x;
+    hit.pt.y = y;
+    ListView_SubItemHitTest(list, &hit);
+    if (hit.iItem >= 0 && (hit.iSubItem == 1 || hit.iSubItem == 2)) {
+        SetEventHotCell(hit.iItem, hit.iSubItem);
+    } else {
+        SetEventHotCell(-1, -1);
+    }
+}
+
+RECT EventChipRect(HWND header, int column, const std::wstring& label) {
+    RECT chip = {};
+    RECT item = {};
+    if (!header || !Header_GetItemRect(header, column, &item)) return chip;
+    int width = item.right - item.left;
+    int maxWidth = std::min(S(150), std::max(S(40), width - S(70)));
+    int textWidth = 0;
+    HDC dc = GetDC(header);
+    if (dc) {
+        HGDIOBJ oldFont = SelectObject(dc, g_fontBody);
+        std::wstring text = CellText(label);
+        SIZE size = {};
+        if (GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &size)) {
+            textWidth = size.cx;
+        }
+        SelectObject(dc, oldFont);
+        ReleaseDC(header, dc);
+    }
+    int chipWidth = std::max(S(36), std::min(maxWidth, textWidth + S(28)));
+    int chipHeight = S(16);
+    chip.right = item.right - S(4);
+    chip.left = chip.right - chipWidth;
+    chip.bottom = item.bottom - S(2);
+    chip.top = chip.bottom - chipHeight;
+    return chip;
+}
+
+void DrawEventFilterChip(HDC dc, HWND header, int column, const std::wstring& label) {
+    RECT chip = EventChipRect(header, column, label);
+    if (chip.right <= chip.left || chip.bottom <= chip.top) return;
+
+    int radius = S(6);
+    HBRUSH fill = CreateSolidBrush(RGB(229, 241, 251));
+    HPEN border = CreatePen(PS_SOLID, 1, C_GOLD);
+    HGDIOBJ oldBrush = SelectObject(dc, fill);
+    HGDIOBJ oldPen = SelectObject(dc, border);
+    RoundRect(dc, chip.left, chip.top, chip.right, chip.bottom, radius, radius);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(fill);
+    DeleteObject(border);
+
+    HGDIOBJ oldFont = SelectObject(dc, g_fontBody);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(0, 90, 158));
+    RECT textRc = chip;
+    textRc.left += S(6);
+    textRc.right -= S(18);
+    std::wstring text = CellText(label);
+    DrawTextW(dc, text.c_str(), -1, &textRc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    int cx = chip.right - S(10);
+    int cy = (chip.top + chip.bottom) / 2;
+    int d = S(3);
+    HPEN closePen = CreatePen(PS_SOLID, std::max(1, S(1)), RGB(0, 90, 158));
+    HGDIOBJ oldClose = SelectObject(dc, closePen);
+    MoveToEx(dc, cx - d, cy - d, nullptr);
+    LineTo(dc, cx + d + 1, cy + d + 1);
+    MoveToEx(dc, cx + d, cy - d, nullptr);
+    LineTo(dc, cx - d - 1, cy + d + 1);
+    SelectObject(dc, oldClose);
+    DeleteObject(closePen);
+    SelectObject(dc, oldFont);
+}
+
+LRESULT DrawEventHeader(NMCUSTOMDRAW* cd) {
+    if (!cd) return CDRF_DODEFAULT;
+    if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+    if (cd->dwDrawStage == CDDS_ITEMPREPAINT) return CDRF_NOTIFYPOSTPAINT;
+    if (cd->dwDrawStage == CDDS_ITEMPOSTPAINT) {
+        int column = (int)cd->dwItemSpec;
+        HWND header = cd->hdr.hwndFrom;
+        if (column == 1 && g_victimFilter.active) {
+            DrawEventFilterChip(cd->hdc, header, column, g_victimFilter.label);
+        } else if (column == 2 && g_sourceFilter.active) {
+            DrawEventFilterChip(cd->hdc, header, column, g_sourceFilter.label);
+        }
+    }
+    return CDRF_DODEFAULT;
+}
+
+bool HandleEventHeaderClick() {
+    HWND header = g_lists[1] ? ListView_GetHeader(g_lists[1]) : nullptr;
+    if (!header) return false;
+    POINT point = {};
+    GetCursorPos(&point);
+    ScreenToClient(header, &point);
+    if (g_victimFilter.active) {
+        RECT chip = EventChipRect(header, 1, g_victimFilter.label);
+        if (PtInRect(&chip, point)) {
+            ClearEventFilter(true);
+            return true;
+        }
+    }
+    if (g_sourceFilter.active) {
+        RECT chip = EventChipRect(header, 2, g_sourceFilter.label);
+        if (PtInRect(&chip, point)) {
+            ClearEventFilter(false);
+            return true;
+        }
+    }
+    return false;
+}
+
+LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR) {
+    switch (msg) {
+    case WM_MOUSEMOVE:
+        UpdateEventHotCell(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        if (!g_eventListTracking) {
+            TRACKMOUSEEVENT track = {};
+            track.cbSize = sizeof(track);
+            track.dwFlags = TME_LEAVE;
+            track.hwndTrack = hwnd;
+            TrackMouseEvent(&track);
+            g_eventListTracking = true;
+        }
+        break;
+    case WM_MOUSELEAVE:
+        g_eventListTracking = false;
+        SetEventHotCell(-1, -1);
+        break;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && g_hotEventSub >= 0) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    case WM_NOTIFY: {
+        NMHDR* header = (NMHDR*)lp;
+        if (header->hwndFrom == ListView_GetHeader(hwnd)) {
+            if (header->code == NM_CUSTOMDRAW) {
+                return DrawEventHeader((NMCUSTOMDRAW*)lp);
+            }
+            if (header->code == NM_CLICK && HandleEventHeaderClick()) {
+                return 0;
+            }
+        }
+        break;
+    }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 void DrawOwnerButton(const DRAWITEMSTRUCT* item) {
     if (!item) return;
     int id = GetDlgCtrlID(item->hwndItem);
@@ -2747,6 +3080,8 @@ void LoadHistoryIndex(int index) {
     }
     g_settlePage = 0;
     g_eventPage = 0;
+    g_victimFilter = EventFilter();
+    g_sourceFilter = EventFilter();
     RefreshAll(g_main);
     if (g_histDrawer) ShowWindow(g_histDrawer, SW_HIDE);
     g_histOpen = false;
@@ -3393,6 +3728,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_session.clear();
             g_settlePage = 0;
             g_eventPage = 0;
+            g_victimFilter = EventFilter();
+            g_sourceFilter = EventFilter();
             SendMessageW(g_history, CB_SETCURSEL, 0, 0);
             SetTimer(hwnd, TIMER_REFRESH, 1500, nullptr);
             RefreshAll(hwnd);
@@ -3410,6 +3747,8 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             g_settlePage = 0;
             g_eventPage = 0;
+            g_victimFilter = EventFilter();
+            g_sourceFilter = EventFilter();
             RefreshAll(hwnd);
             return 0;
         }
@@ -3468,6 +3807,37 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_NOTIFY: {
         NMHDR* header = (NMHDR*)lp;
+        if (header->hwndFrom == g_lists[1] && header->code == NM_CLICK &&
+            (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+            POINT point = {};
+            GetCursorPos(&point);
+            ScreenToClient(g_lists[1], &point);
+            LVHITTESTINFO hit = {};
+            hit.pt = point;
+            ListView_SubItemHitTest(g_lists[1], &hit);
+            if (hit.iItem >= 0 && (hit.iSubItem == 1 || hit.iSubItem == 2)) {
+                if (ApplyEventFilterFromRow(hit.iItem, hit.iSubItem)) return 0;
+            }
+        }
+        if (header->hwndFrom == g_lists[1] && header->code == NM_CUSTOMDRAW) {
+            NMLVCUSTOMDRAW* draw = (NMLVCUSTOMDRAW*)lp;
+            if (draw->nmcd.dwDrawStage == CDDS_PREPAINT) {
+                return CDRF_NOTIFYITEMDRAW;
+            }
+            if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                return CDRF_NOTIFYSUBITEMDRAW;
+            }
+            if (draw->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
+                if ((int)draw->nmcd.dwItemSpec == g_hotEventItem &&
+                    draw->iSubItem == g_hotEventSub && g_fontLink) {
+                    SelectObject(draw->nmcd.hdc, g_fontLink);
+                    draw->clrText = C_GOLD;
+                    return CDRF_NEWFONT;
+                }
+                return CDRF_DODEFAULT;
+            }
+            return CDRF_DODEFAULT;
+        }
         if (header->idFrom == 0 && header->code == NM_DBLCLK) {
             NMITEMACTIVATE* activate = (NMITEMACTIVATE*)lp;
             if (header->hwndFrom == g_lists[0] && activate->iItem >= 0) {
@@ -3572,6 +3942,7 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_fontTitle) DeleteObject(g_fontTitle);
         if (g_fontBody) DeleteObject(g_fontBody);
         if (g_fontBold) DeleteObject(g_fontBold);
+        if (g_fontLink) DeleteObject(g_fontLink);
         PostQuitMessage(0);
         return 0;
     }
