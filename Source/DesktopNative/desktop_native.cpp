@@ -159,7 +159,6 @@ HWND g_setMap = nullptr;
 HWND g_setHook = nullptr;
 HWND g_setProbe = nullptr;
 HWND g_setHk[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
-HWND g_bdEyebrow = nullptr;
 HWND g_bdTitle = nullptr;
 HWND g_bdMeta = nullptr;
 HWND g_bdList = nullptr;
@@ -992,7 +991,6 @@ void ApplyFonts() {
     if (g_nav[1]) SendMessageW(g_nav[1], WM_SETFONT, (WPARAM)g_fontBold, TRUE);
     if (g_nav[2]) SendMessageW(g_nav[2], WM_SETFONT, (WPARAM)g_fontBold, TRUE);
     if (g_bdTitle) SendMessageW(g_bdTitle, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
-    if (g_bdEyebrow) SendMessageW(g_bdEyebrow, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
     if (g_bdMeta) SendMessageW(g_bdMeta, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
     HWND allLists[4] = { g_lists[0], g_lists[1], g_lists[2], g_bdList };
     for (HWND list : allLists) {
@@ -1304,7 +1302,6 @@ void CreateControls(HWND parent) {
     for (HWND list : g_lists) RefreshListHeader(list);
     ShowWindow(g_lists[1], SW_HIDE);
 
-    g_bdEyebrow = CreateLabel(parent, L"DAMAGE BREAKDOWN");
     g_bdTitle = CreateLabel(parent, L"伤害构成");
     g_bdMeta = CreateLabel(parent, L"");
     g_bdList = CreateWindowExW(0, WC_LISTVIEW, L"",
@@ -1397,11 +1394,10 @@ void Layout() {
     MoveWindow(g_prev, listX + listW - S(190), pagerY, S(86), S(26), TRUE);
     MoveWindow(g_next, listX + listW - S(98), pagerY, S(86), S(26), TRUE);
     if (g_tab == 0) {
-        MoveWindow(g_bdEyebrow, listX + S(10), breakdownY + S(4), S(220), S(16), TRUE);
-        MoveWindow(g_bdTitle, listX + S(10), breakdownY + S(20), S(260), S(24), TRUE);
-        MoveWindow(g_bdMeta, listX + S(280), breakdownY + S(20), listW - S(296), S(24), TRUE);
-        MoveWindow(g_bdList, listX + S(8), breakdownY + S(48), listW - S(16),
-            std::max(10, breakdownH - S(52)), TRUE);
+        MoveWindow(g_bdTitle, listX + S(10), breakdownY + S(6), S(260), S(24), TRUE);
+        MoveWindow(g_bdMeta, listX + S(280), breakdownY + S(6), listW - S(296), S(24), TRUE);
+        MoveWindow(g_bdList, listX + S(8), breakdownY + S(36), listW - S(16),
+            std::max(10, breakdownH - S(40)), TRUE);
     }
     MoveWindow(g_statusBar, S(12), height - statusH + S(4), width - S(24), S(20), TRUE);
 }
@@ -1417,7 +1413,7 @@ void ShowTab(int tab) {
         ShowWindow(g_lists[i], i == tab ? SW_SHOW : SW_HIDE);
         InvalidateRect(g_nav[i], nullptr, TRUE);
     }
-    for (HWND wnd : { g_bdEyebrow, g_bdTitle, g_bdMeta, g_bdList }) {
+    for (HWND wnd : { g_bdTitle, g_bdMeta, g_bdList }) {
         if (wnd) ShowWindow(wnd, tab == 0 ? SW_SHOW : SW_HIDE);
     }
     Layout();
@@ -2781,9 +2777,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         else if (control == g_status || control == g_meta || control == g_statusBar)
             SetTextColor(dc, C_MUTED);
         else if (control == g_bdTitle) SetTextColor(dc, C_GOLD);
-        else if (control == g_bdEyebrow || control == g_bdMeta) SetTextColor(dc, C_MUTED);
+        else if (control == g_bdMeta) SetTextColor(dc, C_MUTED);
         else SetTextColor(dc, C_TEXT);
-        if (control == g_bdTitle || control == g_bdEyebrow || control == g_bdMeta) {
+        if (control == g_bdTitle || control == g_bdMeta) {
             return (LRESULT)g_brBg;
         }
         return (LRESULT)g_brPanel;
@@ -2932,7 +2928,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     g_dpi = (UINT)GetDeviceCaps(screen, LOGPIXELSX);
     ReleaseDC(nullptr, screen);
 
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"DDHNativeMain", L"魔兽死亡结算（原生版）",
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"DDHNativeMain", L"魔兽死亡结算",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, S(1280), S(820),
         nullptr, nullptr, instance, nullptr);
