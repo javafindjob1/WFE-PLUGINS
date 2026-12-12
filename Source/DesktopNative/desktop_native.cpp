@@ -2308,16 +2308,12 @@ void LoadHistoryIndex(int index) {
 
 void PositionHistoryDrawer() {
     if (!g_histDrawer) return;
-    RECT client;
-    GetClientRect(g_main, &client);
-    POINT origin = { 0, 0 };
-    ClientToScreen(g_main, &origin);
-    int clientWidth = client.right - client.left;
-    int clientHeight = client.bottom - client.top;
-    int width = std::min(S(560), std::max(S(360), clientWidth - S(80)));
-    int height = std::min(S(620), std::max(S(300), clientHeight - S(80)));
-    int left = origin.x + (clientWidth - width) / 2;
-    int top = origin.y + (clientHeight - height) / 2;
+    RECT mainRect;
+    GetWindowRect(g_main, &mainRect);
+    int width = S(560);
+    int height = S(700);
+    int left = mainRect.left + ((mainRect.right - mainRect.left) - width) / 2;
+    int top = mainRect.top + ((mainRect.bottom - mainRect.top) - height) / 2;
     MoveWindow(g_histDrawer, left, top, width, height, TRUE);
 }
 
