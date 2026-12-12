@@ -918,30 +918,62 @@ bool LoadSettlements(const std::wstring& session, const std::wstring& query,
     return true;
 }
 
+// Resolve the search term against the unit snapshot once, then filter events
+// by those type codes. A correlated EXISTS per event is far too slow.
+std::vector<std::wstring> MatchingUnitCodes(const std::wstring& session,
+    const std::wstring& query) {
+    std::vector<std::wstring> codes;
+    if (query.empty() || !g_db) return codes;
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql =
+        "SELECT DISTINCT upper(trim(type_code)) FROM game_units WHERE session_id=?1 "
+        "AND (instr(lower(COALESCE(name,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(title,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(title,'') || ' ' || COALESCE(name,'')),lower(?2))>0) "
+        "LIMIT 200;";
+    if (!Prepare(sql, &stmt)) return codes;
+    BindText(stmt, 1, session);
+    BindText(stmt, 2, query);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        std::wstring code = ColText(stmt, 0);
+        if (!code.empty()) codes.push_back(code);
+    }
+    sqlite3_finalize(stmt);
+    return codes;
+}
+
+std::string BuildUnitCodeFilter(const std::vector<std::wstring>& codes) {
+    if (codes.empty()) return "";
+    std::string list;
+    for (const std::wstring& code : codes) {
+        std::string utf8 = ToU8(code);
+        std::string escaped;
+        for (char ch : utf8) {
+            if (ch == '\'') escaped += "''";
+            else escaped += ch;
+        }
+        if (!list.empty()) list += ",";
+        list += "'" + escaped + "'";
+    }
+    return "OR upper(COALESCE(victim_code,'')) IN (" + list + ") "
+           "OR upper(COALESCE(source_code,'')) IN (" + list + ") ";
+}
+
 bool LoadEvents(const std::wstring& session, const std::wstring& query,
     int page, std::vector<EventRow>& rows, int& total) {
     // The display resolves titles from the unit snapshot, so the search must
     // match game_units name/title as well as the stored event names.
-    const char* where =
+    std::string unitFilter = BuildUnitCodeFilter(MatchingUnitCodes(session, query));
+    std::string where =
         "WHERE session_id=?1 AND "
         "(?2='' OR instr(lower(COALESCE(victim_name,'')),lower(?2))>0 "
         "OR instr(lower(COALESCE(victim_code,'')),lower(?2))>0 "
         "OR instr(lower(COALESCE(source_name,'')),lower(?2))>0 "
         "OR instr(lower(COALESCE(source_code,'')),lower(?2))>0 "
         "OR instr(lower(printf('0x%08X',victim)),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0 "
-        "OR EXISTS(SELECT 1 FROM game_units u "
-        "          WHERE u.session_id=game_events.session_id "
-        "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(game_events.victim_code,'')) "
-        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
-        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0 "
-        "              OR instr(lower(COALESCE(u.title,'') || ' ' || COALESCE(u.name,'')),lower(?2))>0)) "
-        "OR EXISTS(SELECT 1 FROM game_units u "
-        "          WHERE u.session_id=game_events.session_id "
-        "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(game_events.source_code,'')) "
-        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
-        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0 "
-        "              OR instr(lower(COALESCE(u.title,'') || ' ' || COALESCE(u.name,'')),lower(?2))>0))) ";
+        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0 ";
+    where += unitFilter;
+    where += ") ";
     std::string countSql = std::string("SELECT COUNT(*) FROM game_events ") + where + ";";
     total = CountQuery(countSql.c_str(), session, query);
     int maxPage = total <= 0 ? 0 : (total - 1) / 500;
