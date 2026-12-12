@@ -39,7 +39,7 @@
 ### 发布目录
 仓库根目录 `release/`。发布包不得放入 `Source/release`。
 
-War3DeathSettlement.exe部署到WFE根目录
+War3DeathSettlement.exe（Vue）和 War3DeathSettlement.Native.exe（原生）部署到WFE根目录
 
 ## 自动化测试工具
 

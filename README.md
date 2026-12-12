@@ -13,7 +13,8 @@ SQLite；桌面程序只读取 SQLite，提供死亡结算、伤害事件、战�
 | --- | --- |
 | `Source/` | 正式源码、构建工具和项目说明 |
 | `Source/Native/` | 游戏内原生采集模块和伤害钩子 |
-| `Source/DesktopHost/` | 多文件桌面程序（exe + `runtime\` 运行时 + `webview2\` 组件） |
+| `Source/DesktopHost/` | Vue 桌面包壳（.NET + WebView2，原生界面回退） |
+| `Source/DesktopNative/` | Win32/C++ 原生桌面版（约 1.3 MB，静态 SQLite） |
 | `Source/web/` | Vue 3 页面源码 |
 | `Source/tools/` | 部署、安装和发布脚本 |
 | `TempAnalysis/` | 逆向、探针、截图、提取数据和一次性验证产物 |
@@ -48,7 +49,8 @@ powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 
 发布物就是 `release/<包名>/` 目录本身，不再生成 zip 压缩包。
 
-最终用户不需要安装 .NET，但桌面页面需要 Microsoft Edge WebView2 Runtime。
+最终用户不需要安装 .NET。桌面有 WebView2 Runtime 时使用 Vue 页面，没有时自动降级到
+原生界面。
 
 ## 使用方式
 
@@ -57,6 +59,14 @@ powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 3. 运行 `Desktop\War3DeathSettlement.exe` 查看本机 SQLite 数据。
 
 ![安装并开启附加库](安装并开启附加库.png)
+
+桌面版提供两个 EXE：
+
+- `War3DeathSettlement.exe`：Vue 界面；有 WebView2 Runtime 时用 Vue，没有时自动切换到原生界面（约 104 MB）。
+- `War3DeathSettlement.Native.exe`：Win32/C++ 原生界面，约 1.3 MB，不依赖 .NET 或 WebView2，
+  网吧/精简系统可直接运行。
+
+两个 EXE 读取同一份 SQLite，原生版也支持死亡结算、伤害事件、战场单位、历史会话和伤害构成明细。
 
 更新 `UDamageWatcher.dll` 后重启魔兽。
 

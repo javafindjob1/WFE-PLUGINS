@@ -11,21 +11,16 @@
   <assemblyIdentity version="1.0.0.0" name="War3DeathSettlement.app" />
 
   <!--
-    requireAdministrator: Windows elevates at launch and Explorer draws the UAC
-    shield on the exe. Needed because the damage hook injects the native collector into war3.exe,
-    and a non-elevated process cannot even query a platform-launched game
-    (OpenProcess returns ERROR_ACCESS_DENIED 5).
-
-    Side effects:
-      1) every subcommand (probe, selftest, monitor, migrate) also runs elevated;
-      2) launching this exe with CreateProcess (for example the PowerShell call
-         operator) fails with 740 ERROR_ELEVATION_REQUIRED. Use Start-Process,
-         which goes through ShellExecute, instead.
+    asInvoker: the desktop app only reads the SQLite database that WFE writes and
+    hosts the Vue page in WebView2. It does not inject into the game; the native
+    collector is loaded by WFE. Elevation is therefore unnecessary and makes the
+    unsigned desktop EXE look more like a dropper to antivirus heuristics (360
+    flags it as SilverFox), so the desktop must stay unelevated (req 13.1).
   -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

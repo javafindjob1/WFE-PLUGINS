@@ -163,7 +163,10 @@ powershell -ExecutionPolicy Bypass -File tools\package_release.ps1
 必须完全退出并重启 WFE 再进游戏。
 
 正式发布包使用 .NET 10 多文件桌面程序，运行时以 app 相对布局随包发布，玩家无需另装 .NET；
-桌面页面仍需要 Microsoft Edge WebView2 Runtime。`Desktop` 根目录只放 apphost、应用 dll、
+有 Microsoft Edge WebView2 Runtime 时桌面使用 Vue 页面，没有时自动降级到 WinForms 原生界面
+（`--native` 可强制），因此不装 WebView2 也能查看数据。另提供
+`War3DeathSettlement.Native.exe`（`Source\DesktopNative` 的 Win32/C++ 原生版，约 1.3 MB，
+不依赖 .NET/WebView2）。`Desktop` 根目录只放 apphost、应用 dll、
 `deps.json`/`runtimeconfig.json` 与 `WebView2Loader.dll`（原生加载器必须留在根目录）；
 WebView2 包程序集在 `webview2\`（程序启动时由
 `AssemblyProbe` 解析），`runtime\` 内是 `host\fxr\<版本>\hostfxr.dll` 与 `shared\` 下的

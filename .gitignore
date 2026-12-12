@@ -4,6 +4,8 @@ obj/
 publish/
 publish_new/
 publish_single/
+publish_native/
+Source/DesktopNative/build/
 publish_vue/
 release/
 

@@ -43,11 +43,15 @@ internal static class Program
 
         try
         {
-            Application.Run(new StartupContext());
+            bool preferNative =
+                string.Equals(Environment.GetEnvironmentVariable("DSS_DESKTOP_NATIVE"), "1",
+                    StringComparison.Ordinal) ||
+                Array.Exists(args, a => string.Equals(a, "--native", StringComparison.OrdinalIgnoreCase));
+            Application.Run(new StartupContext(preferNative));
         }
         catch (Exception ex)
         {
-            Log.Error("Vue 桌面壳启动失败：" + ex);
+            Log.Error("桌面程序启动失败：" + ex);
             MessageBox.Show(ex.ToString(), "War3DeathSettlement 启动失败",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -67,12 +71,22 @@ internal sealed class StartupContext : ApplicationContext
         StartPosition = FormStartPosition.Manual,
         ShowInTaskbar = false,
     };
+    private NativeDesktopForm? _native;
     private bool _shown;
 
-    public StartupContext()
+    public StartupContext(bool preferNative = false)
     {
+        if (preferNative)
+        {
+            _native = new NativeDesktopForm("已按 --native 使用原生界面。");
+            MainForm = _native;
+            _native.Show();
+            return;
+        }
+
         MainForm = _main;
         _main.Ready += ShowMainWindow;
+        _main.WebViewUnavailable += OnWebViewUnavailable;
         _main.FormClosed += (_, _) =>
         {
             if (!_splash.IsDisposed) _splash.Close();
@@ -81,9 +95,20 @@ internal sealed class StartupContext : ApplicationContext
         _ = _main.Handle;
     }
 
+    private void OnWebViewUnavailable(Exception ex)
+    {
+        if (_native is not null) return;
+        _native = new NativeDesktopForm("WebView2 不可用，已切换到原生界面。\n" + ex.Message);
+        MainForm = _native;
+        _native.Show();
+        _native.BringToFront();
+        _native.Activate();
+        if (!_splash.IsDisposed) _splash.Close();
+    }
+
     private void ShowMainWindow()
     {
-        if (_shown) return;
+        if (_shown || _native is not null) return;
         _shown = true;
 
         _main.MinimumSize = new Size(980, 620);

@@ -14,7 +14,8 @@ SQLite file and presents death settlement, damage events, battlefield units, and
 | --- | --- |
 | `Source/` | Production source code, build tooling, and project documentation |
 | `Source/Native/` | In-game native capture module and damage hooks |
-| `Source/DesktopHost/` | Multi-file desktop application (exe + `runtime\` .NET runtime + `webview2\` components) |
+| `Source/DesktopHost/` | Vue desktop shell (.NET + WebView2 with native fallback) |
+| `Source/DesktopNative/` | Win32/C++ native desktop viewer (~1.3 MB, static SQLite) |
 | `Source/web/` | Vue 3 UI source |
 | `Source/tools/` | Deployment, installation, and release scripts |
 | `TempAnalysis/` | Reverse-engineering notes, probes, screenshots, extracted data, and one-off verification output |
@@ -50,8 +51,8 @@ The script will:
 
 The deliverable is the `release/<package>/` folder itself; no zip archive is produced.
 
-End users do not need to install .NET, but the desktop UI requires the Microsoft Edge WebView2
-Runtime.
+End users do not need to install .NET. The desktop uses the Vue UI when the Microsoft Edge
+WebView2 Runtime is present and falls back to a native WinForms window when it is not.
 
 ## Usage
 
@@ -61,6 +62,15 @@ Runtime.
 3. Run `Desktop\War3DeathSettlement.exe` to inspect the local SQLite data.
 
 ![Install and enable additional library](安装并开启附加库.png)
+
+Two desktop EXEs are provided:
+
+- `War3DeathSettlement.exe`: Vue UI; falls back to the native window when WebView2 is absent (~104 MB).
+- `War3DeathSettlement.Native.exe`: Win32/C++ native viewer, about 1.3 MB, no .NET or
+  WebView2 dependency.
+
+Both read the same SQLite database; the native build also supports settlements, events,
+units, history, and the damage breakdown dialog.
 
 After updating `UDamageWatcher.dll`, restart Warcraft III.
 

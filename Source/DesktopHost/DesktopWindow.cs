@@ -12,6 +12,7 @@ namespace War3DeathSettlement.Desktop;
 internal sealed class DesktopWindow : Form
 {
     public event Action? Ready;
+    public event Action<Exception>? WebViewUnavailable;
 
     private const string AppHost = "ddh-desktop.local";
     private DesktopRuntime? _runtime;
@@ -180,11 +181,24 @@ internal sealed class DesktopWindow : Form
         catch (Exception ex)
         {
             Log.Error("初始化 WebView2 失败：" + ex);
-            MessageBox.Show(
-                "WebView2 初始化失败。\n\n请安装 Microsoft Edge WebView2 Runtime。\n\n" + ex.Message,
-                "War3DeathSettlement",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
+            Action<Exception>? fallback = WebViewUnavailable;
+            if (fallback is not null)
+            {
+                // The application context opens the native WinForms window instead
+                // (internet cafés / machines without the WebView2 runtime).
+                fallback(ex);
+            }
+            else
+            {
+                MessageBox.Show(
+                    "WebView2 初始化失败。\n\n" +
+                    "本机没有可用的 Microsoft Edge WebView2 Runtime。\n" +
+                    "请安装 WebView2 Runtime，或使用 --native 以原生界面启动。\n\n" +
+                    ex.Message,
+                    "War3DeathSettlement",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
             Close();
         }
     }

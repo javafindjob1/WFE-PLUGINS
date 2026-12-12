@@ -1,0 +1,2899 @@
+// desktop_native.cpp -- small native Win32 desktop viewer for ddh SQLite.
+//
+// This is the standalone native edition (War3DeathSettlement.Native.exe).
+// It links SQLite statically and uses only Win32 common controls, so it does
+// not depend on .NET or WebView2. ASCII comments only.
+
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#define _WIN32_WINNT 0x0A00
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+
+#include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <dwmapi.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <time.h>
+#include <cwctype>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <map>
+
+#include "sqlite3.h"
+
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+
+namespace {
+
+COLORREF C_BG = RGB(243, 243, 243);
+COLORREF C_PANEL = RGB(249, 249, 249);
+COLORREF C_GRID = RGB(255, 255, 255);
+COLORREF C_ALT = RGB(248, 248, 248);
+COLORREF C_LINE = RGB(205, 205, 205);
+COLORREF C_GOLD = RGB(0, 120, 212);
+COLORREF C_TEXT = RGB(32, 32, 32);
+COLORREF C_MUTED = RGB(96, 96, 96);
+COLORREF C_SEL = RGB(229, 241, 251);
+COLORREF C_EDIT = RGB(255, 255, 255);
+
+enum ControlId {
+    ID_NAV_SETTLE = 100,
+    ID_NAV_EVENT,
+    ID_NAV_UNIT,
+    ID_SEARCH,
+    ID_REFRESH,
+    ID_HISTORY,
+    ID_LIVE,
+    ID_PREV,
+    ID_NEXT,
+    ID_TOP_HISTORY,
+    ID_TOP_LOG,
+    ID_TOP_SETTINGS,
+    ID_WIN_MIN,
+    ID_WIN_MAX,
+    ID_WIN_CLOSE,
+    ID_HIST_CLOSE,
+    ID_SET_CLOSE,
+    ID_SET_SAVE,
+    ID_SET_OK,
+    ID_SET_CANCEL,
+    ID_SET_APPLY,
+    ID_SET_LANG,
+    ID_SET_SKIN,
+    ID_SET_SUMMARY,
+    ID_SET_NAME,
+    ID_SET_AVATAR,
+    ID_SET_NAME_PLAYER,
+    ID_SET_NAME_HERO,
+    ID_SET_AVATAR_2D,
+    ID_SET_AVATAR_3D,
+    ID_SET_DEBUG,
+    ID_SET_DEBLOG,
+    ID_SET_SELFTEST,
+    ID_SET_PANEL,
+    ID_SET_MAP,
+    ID_SET_HOOK,
+    ID_SET_PROBE,
+    ID_SET_HK_TILDE,
+    ID_SET_HK_RECORD,
+    ID_SET_HK_CANCEL,
+    ID_SET_HK_QUERY,
+    ID_SET_HK_SELFTEST,
+};
+
+const UINT_PTR TIMER_REFRESH = 1;
+
+HWND g_main = nullptr;
+HINSTANCE g_instance = nullptr;
+UINT g_dpi = 96;
+int g_tab = 0;
+int g_settlePage = 0;
+int g_eventPage = 0;
+int g_settleTotal = 0;
+int g_eventTotal = 0;
+bool g_busy = false;
+std::wstring g_query;
+std::wstring g_session;
+std::wstring g_activeSession;
+std::wstring g_lastDataKey;
+
+HWND g_title = nullptr;
+HWND g_status = nullptr;
+HWND g_meta = nullptr;
+HWND g_search = nullptr;
+HWND g_refresh = nullptr;
+HWND g_history = nullptr;
+HWND g_live = nullptr;
+HWND g_nav[3] = { nullptr, nullptr, nullptr };
+HWND g_lists[3] = { nullptr, nullptr, nullptr };
+HWND g_pageLabel = nullptr;
+HWND g_prev = nullptr;
+HWND g_next = nullptr;
+HWND g_detail = nullptr;
+HWND g_brandSub = nullptr;
+HWND g_topHistory = nullptr;
+HWND g_topLog = nullptr;
+HWND g_topSettings = nullptr;
+HWND g_winMin = nullptr;
+HWND g_winMax = nullptr;
+HWND g_winClose = nullptr;
+HWND g_statusBar = nullptr;
+HICON g_appIcon = nullptr;
+bool g_histOpen = false;
+HWND g_histDrawer = nullptr;
+HWND g_histList = nullptr;
+HWND g_settingsDrawer = nullptr;
+HWND g_setLang = nullptr;
+HWND g_setSkin = nullptr;
+HWND g_setSummary = nullptr;
+HWND g_setName = nullptr;
+HWND g_setAvatar = nullptr;
+HWND g_setNamePlayer = nullptr;
+HWND g_setNameHero = nullptr;
+HWND g_setAvatar2D = nullptr;
+HWND g_setAvatar3D = nullptr;
+HWND g_setDebug = nullptr;
+HWND g_setDebugLog = nullptr;
+HWND g_setSelftest = nullptr;
+HWND g_setPanel = nullptr;
+HWND g_setMap = nullptr;
+HWND g_setHook = nullptr;
+HWND g_setProbe = nullptr;
+HWND g_setHk[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+HWND g_bdEyebrow = nullptr;
+HWND g_bdTitle = nullptr;
+HWND g_bdMeta = nullptr;
+HWND g_bdList = nullptr;
+
+HFONT g_fontTitle = nullptr;
+HFONT g_fontBody = nullptr;
+HFONT g_fontBold = nullptr;
+HBRUSH g_brBg = nullptr;
+HBRUSH g_brPanel = nullptr;
+HBRUSH g_brEdit = nullptr;
+
+sqlite3* g_db = nullptr;
+
+struct Settlement {
+    long long seq = 0;
+    long long wall = 0;
+    unsigned victim = 0;
+    std::wstring code;
+    std::wstring name;
+    int owner = -1;
+    int hits = 0;
+    double total = 0;
+    double maxHit = 0;
+    double peak = 0;
+    double dps = 0;
+    double lifetime = 0;
+    double combat = 0;
+    long long firstTick = 0;
+    long long lastTick = 0;
+};
+
+struct EventRow {
+    long long seq = 0;
+    long long wall = 0;
+    std::wstring time;
+    unsigned victim = 0;
+    std::wstring victimCode;
+    std::wstring victimName;
+    int victimOwner = -1;
+    unsigned source = 0;
+    std::wstring sourceCode;
+    std::wstring sourceName;
+    int sourceOwner = -1;
+    double amount = 0;
+    double engine = 0;
+    bool engineValid = false;
+    double effective = 0;
+    bool effectiveValid = false;
+    double actual = 0;
+    double hpBefore = 0;
+    double hpAfter = 0;
+    bool hpValid = false;
+    double rate = 0;
+    bool isAttack = false;
+    bool isRanged = false;
+    int attackType = 0;
+    int damageType = -1;
+    unsigned damageMask = 0;
+    int depth = 1;
+    bool victimIllusion = false;
+    bool sourceIllusion = false;
+};
+
+struct UnitRow {
+    unsigned addr = 0;
+    std::wstring code;
+    std::wstring name;
+    std::wstring title;
+    int owner = -1;
+    double attackRange = 0;
+    double damageMin = 0;
+    double damageMax = 0;
+    double attackInterval = 0;
+    double attackSpeed = 0;
+    double armor = 0;
+    double moveSpeed = 0;
+    double strength = 0;
+    double agility = 0;
+    double intelligence = 0;
+    bool hero = false;
+    bool illusion = false;
+    bool dead = false;
+    bool locust = false;
+};
+
+struct HistoryRec {
+    std::wstring id;
+    std::wstring map;
+    long long started = 0;
+    int settlements = 0;
+    int events = 0;
+    int units = 0;
+};
+
+struct DetailRow {
+    std::wstring source;
+    std::wstring isAttack;
+    std::wstring isRanged;
+    std::wstring attackType;
+    std::wstring damageType;
+    int count = 0;
+    double raw = 0;
+    double engine = 0;
+    bool engineValid = false;
+    double map = 0;
+    bool mapValid = false;
+    double net = 0;
+    bool netValid = false;
+    double percent = 0;
+    bool summary = false;
+};
+
+struct DetailData {
+    std::wstring title;
+    std::wstring meta;
+    std::vector<DetailRow> rows;
+    HWND list = nullptr;
+    HWND titleWnd = nullptr;
+    HWND metaWnd = nullptr;
+};
+
+std::vector<Settlement> g_settlements;
+std::vector<EventRow> g_events;
+std::vector<UnitRow> g_units;
+std::vector<UnitRow> g_unitView;
+std::vector<HistoryRec> g_historyRows;
+std::vector<DetailRow> g_breakdown;
+long long g_breakdownSeq = -1;
+
+int S(int value) {
+    return MulDiv(value, (int)g_dpi, 96);
+}
+
+std::wstring Fmt(const wchar_t* fmt, ...) {
+    wchar_t buffer[2048];
+    va_list args;
+    va_start(args, fmt);
+    _vsnwprintf_s(buffer, _countof(buffer), _TRUNCATE, fmt, args);
+    va_end(args);
+    return buffer;
+}
+
+std::wstring ToW(const char* text) {
+    if (!text || !*text) return L"";
+    int need = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (need <= 1) return L"";
+    std::wstring out;
+    out.resize(need - 1);
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, &out[0], need);
+    return out;
+}
+
+std::string ToU8(const std::wstring& text) {
+    if (text.empty()) return "";
+    int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (need <= 1) return "";
+    std::string out;
+    out.resize(need - 1);
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, &out[0], need, nullptr, nullptr);
+    return out;
+}
+
+std::wstring CleanText(const std::wstring& text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (wchar_t ch : text) {
+        if (ch == 0xFFFD || ch < 0x20) continue;
+        out.push_back(ch);
+    }
+    return out;
+}
+
+std::wstring WallText(long long wallMs) {
+    if (wallMs <= 0) return L"—";
+    time_t seconds = (time_t)(wallMs / 1000);
+    struct tm local = {};
+    _localtime64_s(&local, &seconds);
+    return Fmt(L"%02d:%02d:%02d.%03d", local.tm_hour, local.tm_min, local.tm_sec,
+        (int)(wallMs % 1000));
+}
+
+std::wstring DateText(long long wallMs) {
+    if (wallMs <= 0) return L"";
+    time_t seconds = (time_t)(wallMs / 1000);
+    struct tm local = {};
+    _localtime64_s(&local, &seconds);
+    return Fmt(L"%02d-%02d %02d:%02d", local.tm_mon + 1, local.tm_mday,
+        local.tm_hour, local.tm_min);
+}
+
+std::wstring PlayerText(int slot) {
+    return slot >= 0 ? Fmt(L"Player %d", slot + 1) : L"?";
+}
+
+std::wstring Num(double value) {
+    wchar_t buffer[64];
+    _snwprintf_s(buffer, _countof(buffer), _TRUNCATE, L"%.2f", value);
+    return buffer;
+}
+
+// Matches Vue formatCompact: Number(value.toFixed(2)).toString().
+std::wstring CompactNum(double value) {
+    wchar_t buffer[64];
+    _snwprintf_s(buffer, _countof(buffer), _TRUNCATE, L"%.2f", value);
+    std::wstring text = buffer;
+    size_t dot = text.find(L'.');
+    if (dot != std::wstring::npos) {
+        size_t last = text.size();
+        while (last > dot + 1 && text[last - 1] == L'0') --last;
+        if (last == dot + 1) --last;
+        text.resize(last);
+    }
+    if (text == L"-0") text = L"0";
+    return text;
+}
+
+std::wstring TrimText(const std::wstring& text) {
+    size_t begin = 0;
+    size_t end = text.size();
+    while (begin < end && iswspace(text[begin])) ++begin;
+    while (end > begin && iswspace(text[end - 1])) --end;
+    return text.substr(begin, end - begin);
+}
+
+std::wstring LowerText(const std::wstring& text) {
+    std::wstring out = text;
+    for (wchar_t& ch : out) ch = (wchar_t)towlower(ch);
+    return out;
+}
+
+// Matches Wc3Text.Clean: strip |cAARRGGBB / |r style codes, then Trim.
+std::wstring Wc3Clean(const std::wstring& text) {
+    std::wstring source = CleanText(text);
+    if (source.find(L'|') == std::wstring::npos) return TrimText(source);
+    std::wstring out;
+    out.reserve(source.size());
+    size_t i = 0;
+    while (i < source.size()) {
+        size_t j = i;
+        if (source[j] == L'(') ++j;
+        if (j + 1 < source.size() && source[j] == L'|' &&
+            (source[j + 1] == L'c' || source[j + 1] == L'C')) {
+            size_t k = j + 2;
+            int digits = 0;
+            while (k < source.size() && digits < 8 && iswxdigit(source[k])) {
+                ++k;
+                ++digits;
+            }
+            if (digits > 0) {
+                if (k < source.size() && source[k] == L')') ++k;
+                i = k;
+                continue;
+            }
+        }
+        if (source[i] == L'|' && i + 1 < source.size() &&
+            (source[i + 1] == L'r' || source[i + 1] == L'R') &&
+            (i + 2 >= source.size() ||
+             !((source[i + 2] >= L'a' && source[i + 2] <= L'z') ||
+               (source[i + 2] >= L'A' && source[i + 2] <= L'Z')))) {
+            i += 2;
+            continue;
+        }
+        out.push_back(source[i]);
+        ++i;
+    }
+    // Dangling color tail such as "(|c" left by a truncated name field.
+    while (out.size() >= 2 && out[out.size() - 2] == L'|' &&
+        (out.back() == L'c' || out.back() == L'C')) {
+        out.resize(out.size() - 2);
+        if (!out.empty() && out.back() == L'(') out.pop_back();
+    }
+    return TrimText(out);
+}
+
+std::wstring UnitText(const std::wstring& name, const std::wstring& code, unsigned addr) {
+    if (!name.empty()) return name;
+    if (!code.empty()) return code;
+    return Fmt(L"0x%08X", addr);
+}
+
+// Vue tables render "title\nname" in HTML, which collapses the newline to a
+// space. ListView cells do not wrap, so normalize it the same way.
+std::wstring CellText(const std::wstring& text) {
+    std::wstring out = text;
+    for (wchar_t& ch : out) {
+        if (ch == L'\n' || ch == L'\r' || ch == L'\t') ch = L' ';
+    }
+    return out;
+}
+
+// Vue DeathPanel/EventsPanel cell: victimName || victimCode (no address suffix).
+std::wstring DisplayUnitName(const std::wstring& name, const std::wstring& code) {
+    return CellText(!name.empty() ? name : code);
+}
+
+std::wstring UnitIdentityBase(const std::wstring& name, const std::wstring& title,
+    const std::wstring& code) {
+    std::wstring cleanName = Wc3Clean(name);
+    std::wstring cleanTitle = Wc3Clean(title);
+    if (!cleanTitle.empty() && cleanTitle == cleanName) cleanTitle.clear();
+    if (!cleanTitle.empty() && !cleanName.empty()) return cleanTitle + L"\n" + cleanName;
+    if (!cleanTitle.empty()) return cleanTitle;
+    if (!cleanName.empty()) return cleanName;
+    return code;
+}
+
+// WebHost Label: mirror suffix is added unless a mirror marker already exists.
+std::wstring MirrorLabelHost(const std::wstring& text, bool illusion) {
+    if (!illusion) return text;
+    if (text.find(L"（镜像）") != std::wstring::npos ||
+        text.find(L"(镜像)") != std::wstring::npos) return text;
+    return text + L"（镜像）";
+}
+
+// UnitsPanel unitIdentity: /镜像|illusion/i suppresses the suffix.
+std::wstring UnitIdentityVue(const std::wstring& name, const std::wstring& title,
+    const std::wstring& code, bool illusion) {
+    std::wstring text = UnitIdentityBase(name, title, code);
+    if (!illusion) return text;
+    std::wstring lowered = LowerText(text);
+    if (lowered.find(L"镜像") != std::wstring::npos ||
+        lowered.find(L"illusion") != std::wstring::npos) return text;
+    return text + L"（镜像）";
+}
+
+// Breakdown heading unitLabel(name, code, addr).
+std::wstring UnitLabelText(const std::wstring& name, const std::wstring& code, unsigned addr) {
+    if (!name.empty()) return code.empty() ? name : name + L" (" + code + L")";
+    if (!code.empty()) return code;
+    return Fmt(L"0x%08X", addr);
+}
+
+std::wstring DamageTypeText(int damageType, unsigned mask) {
+    if (damageType < 0) return L"?";
+    bool single = mask != 0 && (mask & (mask - 1)) == 0;
+    if (single) return Fmt(L"%d", damageType);
+    return Fmt(L"%d(多类型0x%X)", damageType, mask);
+}
+
+std::wstring DbPath() {
+    wchar_t root[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr,
+        SHGFP_TYPE_CURRENT, root))) {
+        return L"";
+    }
+    return std::wstring(root) + L"\\War3DeathSettlement\\ddh\\ddh-events.db";
+}
+
+bool OpenDb() {
+    if (g_db) return true;
+    std::wstring path = DbPath();
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    std::string utf8 = ToU8(path);
+    if (sqlite3_open_v2(utf8.c_str(), &g_db,
+        SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+        if (g_db) sqlite3_close(g_db);
+        g_db = nullptr;
+        return false;
+    }
+    sqlite3_busy_timeout(g_db, 1000);
+    return true;
+}
+
+bool Prepare(const char* sql, sqlite3_stmt** stmt) {
+    if (!g_db) return false;
+    return sqlite3_prepare_v2(g_db, sql, -1, stmt, nullptr) == SQLITE_OK;
+}
+
+void BindText(sqlite3_stmt* stmt, int index, const std::wstring& value) {
+    std::string utf8 = ToU8(value);
+    sqlite3_bind_text(stmt, index, utf8.c_str(), (int)utf8.size(), SQLITE_TRANSIENT);
+}
+
+std::wstring ColText(sqlite3_stmt* stmt, int col) {
+    const unsigned char* text = sqlite3_column_text(stmt, col);
+    return CleanText(ToW((const char*)text));
+}
+
+std::wstring LatestSession() {
+    sqlite3_stmt* stmt = nullptr;
+    std::wstring id;
+    if (Prepare("SELECT session_id FROM game_sessions ORDER BY updated_ms DESC LIMIT 1;", &stmt)) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) id = ColText(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+    return id;
+}
+
+bool QuerySessionMeta(const std::wstring& session, std::wstring& map,
+    int& settlements, int& events, int& units) {
+    settlements = events = units = 0;
+    map.clear();
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql =
+        "SELECT map_name,"
+        "(SELECT COUNT(*) FROM game_settlements WHERE session_id=?1),"
+        "(SELECT COUNT(*) FROM game_events WHERE session_id=?1),"
+        "(SELECT COUNT(*) FROM game_units WHERE session_id=?1) "
+        "FROM game_sessions WHERE session_id=?1 LIMIT 1;";
+    if (!Prepare(sql, &stmt)) return false;
+    BindText(stmt, 1, session);
+    bool ok = false;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        map = ColText(stmt, 0);
+        settlements = sqlite3_column_int(stmt, 1);
+        events = sqlite3_column_int(stmt, 2);
+        units = sqlite3_column_int(stmt, 3);
+        ok = true;
+    }
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+int CountQuery(const char* sql, const std::wstring& session, const std::wstring& query) {
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql, &stmt)) return 0;
+    BindText(stmt, 1, session);
+    BindText(stmt, 2, query);
+    int value = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) value = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return value;
+}
+
+struct Metrics {
+    double peak = 0;
+    double maxHit = 0;
+    long long firstWall = 0;
+    int hits = 0;
+};
+
+Metrics ComputeMetrics(const std::wstring& session, unsigned victim,
+    long long firstTick, long long lastTick) {
+    Metrics metrics;
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql =
+        "SELECT wall_ms,tick_ms,actual FROM game_events "
+        "WHERE session_id=?1 AND victim=?2 AND hp_valid=1 AND actual>0.005 "
+        "ORDER BY wall_ms,seq;";
+    if (!Prepare(sql, &stmt)) return metrics;
+    BindText(stmt, 1, session);
+    sqlite3_bind_int64(stmt, 2, (sqlite3_int64)victim);
+
+    std::vector<std::pair<long long, double>> hits;
+    hits.reserve(64);
+    bool useTicks = firstTick > 0 && lastTick >= firstTick;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        long long wall = sqlite3_column_int64(stmt, 0);
+        long long tick = sqlite3_column_int64(stmt, 1);
+        double actual = sqlite3_column_double(stmt, 2);
+        if (useTicks && (tick < firstTick || tick > lastTick)) continue;
+        hits.emplace_back(wall, actual);
+    }
+    sqlite3_finalize(stmt);
+
+    if (hits.empty()) return metrics;
+    metrics.firstWall = hits.front().first;
+    metrics.hits = (int)hits.size();
+    size_t left = 0;
+    double window = 0;
+    for (size_t right = 0; right < hits.size(); ++right) {
+        metrics.maxHit = std::max(metrics.maxHit, hits[right].second);
+        window += hits[right].second;
+        while (hits[right].first - hits[left].first > 1000) {
+            window -= hits[left].second;
+            ++left;
+        }
+        metrics.peak = std::max(metrics.peak, window);
+    }
+    return metrics;
+}
+
+bool LoadSettlements(const std::wstring& session, const std::wstring& query,
+    int page, std::vector<Settlement>& rows, int& total) {
+    const char* where =
+        "WHERE x.session_id=?1 AND "
+        "(?2='' OR instr(lower(COALESCE(x.victim_name,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(x.victim_code,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(x.fatal_source_name,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(x.fatal_source_code,'')),lower(?2))>0 "
+        "OR instr(lower(printf('0x%08X',x.victim)),lower(?2))>0 "
+        "OR instr(lower(printf('0x%08X',x.fatal_source)),lower(?2))>0 "
+        "OR EXISTS(SELECT 1 FROM game_units u "
+        "          WHERE u.session_id=x.session_id "
+        "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(x.victim_code,'')) "
+        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
+        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0)) "
+        "OR EXISTS(SELECT 1 FROM game_units u "
+        "          WHERE u.session_id=x.session_id "
+        "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(x.fatal_source_code,'')) "
+        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
+        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0))) ";
+    std::string countSql = std::string("SELECT COUNT(*) FROM game_settlements x ") + where + ";";
+    total = CountQuery(countSql.c_str(), session, query);
+    int maxPage = total <= 0 ? 0 : (total - 1) / 200;
+    if (page > maxPage) page = maxPage;
+    if (page < 0) page = 0;
+    g_settlePage = page;
+
+    std::string sql =
+        std::string("SELECT x.seq,x.wall_ms,x.victim,x.victim_code,x.victim_name,x.victim_owner,") +
+        "x.total_damage,x.hits,x.max_hit,x.first_tick,x.last_tick FROM game_settlements x " +
+        where + "ORDER BY x.wall_ms DESC,x.seq DESC LIMIT 200 OFFSET ?3;";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql.c_str(), &stmt)) return false;
+    BindText(stmt, 1, session);
+    BindText(stmt, 2, query);
+    sqlite3_bind_int(stmt, 3, page * 200);
+    rows.clear();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Settlement row;
+        row.seq = sqlite3_column_int64(stmt, 0);
+        row.wall = sqlite3_column_int64(stmt, 1);
+        row.victim = (unsigned)sqlite3_column_int64(stmt, 2);
+        row.code = ColText(stmt, 3);
+        row.name = Wc3Clean(ColText(stmt, 4));
+        row.owner = sqlite3_column_int(stmt, 5);
+        row.total = sqlite3_column_double(stmt, 6);
+        row.hits = sqlite3_column_int(stmt, 7);
+        row.maxHit = sqlite3_column_double(stmt, 8);
+        row.firstTick = sqlite3_column_int64(stmt, 9);
+        row.lastTick = sqlite3_column_int64(stmt, 10);
+        Metrics metrics = ComputeMetrics(session, row.victim, row.firstTick, row.lastTick);
+        if (metrics.hits > 0) {
+            row.maxHit = metrics.maxHit;
+            row.peak = metrics.peak;
+            row.combat = metrics.firstWall > 0
+                ? std::max(1.0, (row.wall - metrics.firstWall) / 1000.0)
+                : 0.0;
+            row.lifetime = row.combat;
+            row.dps = row.combat > 0 ? row.total / row.combat : 0.0;
+        }
+        rows.push_back(row);
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+bool LoadEvents(const std::wstring& session, const std::wstring& query,
+    int page, std::vector<EventRow>& rows, int& total) {
+    const char* countSql =
+        "SELECT COUNT(*) FROM game_events WHERE session_id=?1 AND "
+        "(?2='' OR instr(lower(victim_name),lower(?2))>0 "
+        "OR instr(lower(victim_code),lower(?2))>0 "
+        "OR instr(lower(source_name),lower(?2))>0 "
+        "OR instr(lower(source_code),lower(?2))>0 "
+        "OR instr(lower(printf('0x%08X',victim)),lower(?2))>0 "
+        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0);";
+    total = CountQuery(countSql, session, query);
+    int maxPage = total <= 0 ? 0 : (total - 1) / 500;
+    if (page > maxPage) page = maxPage;
+    if (page < 0) page = 0;
+    g_eventPage = page;
+
+    const char* sql =
+        "SELECT seq,wall_ms,victim,victim_code,victim_name,victim_owner,"
+        "source,source_code,source_name,source_owner,amount,engine,final,actual,"
+        "hp_before,hp_after,hp_valid,attack_type,damage_mask,is_physical,flag,depth,"
+        "final_flags,unit_flags FROM game_events "
+        "WHERE session_id=?1 AND "
+        "(?2='' OR instr(lower(COALESCE(victim_name,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(victim_code,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(source_name,'')),lower(?2))>0 "
+        "OR instr(lower(COALESCE(source_code,'')),lower(?2))>0 "
+        "OR instr(lower(printf('0x%08X',victim)),lower(?2))>0 "
+        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0) "
+        "ORDER BY wall_ms DESC,seq DESC LIMIT 500 OFFSET ?3;";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql, &stmt)) return false;
+    BindText(stmt, 1, session);
+    BindText(stmt, 2, query);
+    sqlite3_bind_int(stmt, 3, page * 500);
+    rows.clear();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        EventRow row;
+        row.seq = sqlite3_column_int64(stmt, 0);
+        row.wall = sqlite3_column_int64(stmt, 1);
+        row.time = WallText(row.wall);
+        row.victim = (unsigned)sqlite3_column_int64(stmt, 2);
+        row.victimCode = ColText(stmt, 3);
+        row.victimName = Wc3Clean(ColText(stmt, 4));
+        row.victimOwner = sqlite3_column_int(stmt, 5);
+        row.source = (unsigned)sqlite3_column_int64(stmt, 6);
+        row.sourceCode = ColText(stmt, 7);
+        row.sourceName = Wc3Clean(ColText(stmt, 8));
+        row.sourceOwner = sqlite3_column_int(stmt, 9);
+        row.amount = sqlite3_column_double(stmt, 10);
+        row.engine = sqlite3_column_double(stmt, 11);
+        double finalValue = sqlite3_column_double(stmt, 12);
+        row.actual = sqlite3_column_double(stmt, 13);
+        row.hpBefore = sqlite3_column_double(stmt, 14);
+        row.hpAfter = sqlite3_column_double(stmt, 15);
+        row.hpValid = sqlite3_column_int(stmt, 16) != 0;
+        row.attackType = sqlite3_column_int(stmt, 17);
+        row.damageMask = (unsigned)sqlite3_column_int64(stmt, 18);
+        long long flag = sqlite3_column_int64(stmt, 20);
+        row.depth = sqlite3_column_int(stmt, 21);
+        long long finalFlags = sqlite3_column_int64(stmt, 22);
+        unsigned unitFlags = (unsigned)sqlite3_column_int64(stmt, 23);
+        row.engineValid = row.engine > 0.005 && row.hpValid;
+        bool finalValid = (finalFlags & 1) != 0;
+        row.effective = finalValid ? finalValue : row.actual;
+        row.effectiveValid = finalValid || row.hpValid;
+        row.rate = row.engineValid && finalValid ? row.effective / row.engine : 0;
+        row.isAttack = (flag & 0x100) != 0;
+        row.isRanged = (flag & 1) != 0;
+        row.victimIllusion = (unitFlags & 2) != 0;
+        row.sourceIllusion = (unitFlags & 4) != 0;
+        if (row.damageMask == 0) {
+            row.damageType = -1;
+        } else {
+            int highest = 0;
+            for (int bit = 31; bit >= 0; --bit) {
+                if (row.damageMask & (1u << bit)) { highest = bit; break; }
+            }
+            row.damageType = highest;
+        }
+        rows.push_back(row);
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+bool LoadUnits(const std::wstring& session, std::vector<UnitRow>& rows) {
+    const char* sql =
+        "SELECT addr,type_code,name,title,owner_slot,attack_range,damage_min,damage_max,"
+        "attack_interval,armor,move_speed,sight_day,sight_night,acquire_range,"
+        "strength,agility,intelligence,hero,illusion,dead,locust,attack_speed "
+        "FROM game_units WHERE session_id=?1 ORDER BY dead,owner_slot,addr LIMIT 500;";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql, &stmt)) return false;
+    BindText(stmt, 1, session);
+    rows.clear();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        UnitRow row;
+        row.addr = (unsigned)sqlite3_column_int64(stmt, 0);
+        row.code = ColText(stmt, 1);
+        row.name = Wc3Clean(ColText(stmt, 2));
+        row.title = Wc3Clean(ColText(stmt, 3));
+        row.owner = sqlite3_column_int(stmt, 4);
+        row.attackRange = sqlite3_column_double(stmt, 5);
+        row.damageMin = sqlite3_column_double(stmt, 6);
+        row.damageMax = sqlite3_column_double(stmt, 7);
+        row.attackInterval = sqlite3_column_double(stmt, 8);
+        row.armor = sqlite3_column_double(stmt, 9);
+        row.moveSpeed = sqlite3_column_double(stmt, 10);
+        row.strength = sqlite3_column_double(stmt, 14);
+        row.agility = sqlite3_column_double(stmt, 15);
+        row.intelligence = sqlite3_column_double(stmt, 16);
+        row.hero = sqlite3_column_int(stmt, 17) != 0;
+        row.illusion = sqlite3_column_int(stmt, 18) != 0;
+        row.dead = sqlite3_column_int(stmt, 19) != 0;
+        row.locust = sqlite3_column_int(stmt, 20) != 0;
+        row.attackSpeed = sqlite3_column_double(stmt, 21);
+        rows.push_back(row);
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+std::wstring IdentityKey(const std::wstring& code, bool illusion) {
+    return LowerText(TrimText(code)) + (illusion ? L"\x01M" : L"\x01N");
+}
+
+// UnitsPanel display filter: hide slot>=12, hidden locust units without a
+// visible illusion twin, then apply the search term (name/title/code/addr).
+void BuildUnitView(const std::wstring& query) {
+    g_unitView.clear();
+    std::map<std::wstring, bool> illusionCodes;
+    for (const UnitRow& row : g_units) {
+        if (row.illusion) illusionCodes[LowerText(TrimText(row.code))] = true;
+    }
+    std::wstring term = LowerText(TrimText(query));
+    for (const UnitRow& row : g_units) {
+        if (row.owner >= 12) continue;
+        if (!row.illusion && row.locust &&
+            !illusionCodes.count(LowerText(TrimText(row.code)))) continue;
+        if (!term.empty()) {
+            bool match = LowerText(row.name).find(term) != std::wstring::npos ||
+                LowerText(row.title).find(term) != std::wstring::npos ||
+                LowerText(row.code).find(term) != std::wstring::npos ||
+                LowerText(Fmt(L"0x%08X", row.addr)).find(term) != std::wstring::npos;
+            if (!match) continue;
+        }
+        g_unitView.push_back(row);
+    }
+}
+
+// Mirrors WebHost ResolveIdentities: prefer the unit at the recorded address,
+// then the illusion identity, then the type code.
+void ResolveIdentities() {
+    std::map<unsigned, const UnitRow*> byAddr;
+    std::map<std::wstring, const UnitRow*> byIdentity;
+    std::map<std::wstring, const UnitRow*> byType;
+    for (const UnitRow& unit : g_units) {
+        if (!byAddr.count(unit.addr)) byAddr[unit.addr] = &unit;
+        std::wstring key = IdentityKey(unit.code, unit.illusion);
+        if (!byIdentity.count(key)) byIdentity[key] = &unit;
+        std::wstring type = LowerText(TrimText(unit.code));
+        if (!byType.count(type)) byType[type] = &unit;
+    }
+    auto tryIdentity = [&](const std::wstring& code, bool illusion,
+        const UnitRow** unit) -> bool {
+        auto it = byIdentity.find(IdentityKey(code, illusion));
+        if (it == byIdentity.end()) return false;
+        *unit = it->second;
+        return true;
+    };
+    auto tryType = [&](const std::wstring& code, const UnitRow** unit) -> bool {
+        auto it = byType.find(LowerText(TrimText(code)));
+        if (it == byType.end()) return false;
+        *unit = it->second;
+        return true;
+    };
+    auto label = [](const UnitRow* unit, const std::wstring& code, bool illusion) {
+        return MirrorLabelHost(UnitIdentityBase(unit->name, unit->title, code), illusion);
+    };
+    for (Settlement& row : g_settlements) {
+        const UnitRow* unit = nullptr;
+        bool illusion = false;
+        auto at = byAddr.find(row.victim);
+        if (at != byAddr.end() && LowerText(at->second->code) == LowerText(row.code)) {
+            unit = at->second;
+            illusion = unit->illusion;
+        } else if (tryIdentity(row.code, true, &unit)) {
+            illusion = true;
+        } else {
+            tryType(row.code, &unit);
+        }
+        if (unit) {
+            row.name = label(unit, row.code, illusion);
+            if (unit->owner >= 0) row.owner = unit->owner;
+        }
+    }
+    for (EventRow& row : g_events) {
+        const UnitRow* victimUnit = nullptr;
+        if (!tryIdentity(row.victimCode, row.victimIllusion, &victimUnit) &&
+            !tryIdentity(row.victimCode, false, &victimUnit) &&
+            !tryIdentity(row.victimCode, true, &victimUnit)) {
+            tryType(row.victimCode, &victimUnit);
+        }
+        if (victimUnit) {
+            row.victimName = label(victimUnit, row.victimCode, row.victimIllusion);
+            if (victimUnit->owner >= 0) row.victimOwner = victimUnit->owner;
+        }
+        const UnitRow* sourceUnit = nullptr;
+        if (!tryIdentity(row.sourceCode, row.sourceIllusion, &sourceUnit) &&
+            !tryIdentity(row.sourceCode, false, &sourceUnit) &&
+            !tryIdentity(row.sourceCode, true, &sourceUnit)) {
+            tryType(row.sourceCode, &sourceUnit);
+        }
+        if (sourceUnit) {
+            row.sourceName = label(sourceUnit, row.sourceCode, row.sourceIllusion);
+            if (sourceUnit->owner >= 0) row.sourceOwner = sourceUnit->owner;
+        }
+    }
+}
+
+const UnitRow* FindEventUnit(const std::wstring& code, bool illusion) {
+    std::wstring type = LowerText(TrimText(code));
+    for (int pass = 0; pass < 3; ++pass) {
+        bool want = pass == 0 ? illusion : (pass == 1 ? false : true);
+        for (const UnitRow& unit : g_units) {
+            if (unit.illusion == want && LowerText(TrimText(unit.code)) == type)
+                return &unit;
+        }
+    }
+    for (const UnitRow& unit : g_units) {
+        if (LowerText(TrimText(unit.code)) == type) return &unit;
+    }
+    return nullptr;
+}
+
+std::vector<HistoryRec> LoadHistory() {
+    std::vector<HistoryRec> rows;
+    const char* sql =
+        "SELECT s.session_id,s.map_name,s.started_ms,s.updated_ms,"
+        "(SELECT COUNT(*) FROM game_settlements x WHERE x.session_id=s.session_id),"
+        "(SELECT COUNT(*) FROM game_events e WHERE e.session_id=s.session_id),"
+        "(SELECT COUNT(*) FROM game_units u WHERE u.session_id=s.session_id) "
+        "FROM game_sessions s "
+        "WHERE EXISTS(SELECT 1 FROM game_events e WHERE e.session_id=s.session_id) "
+        "OR EXISTS(SELECT 1 FROM game_units u WHERE u.session_id=s.session_id) "
+        "OR EXISTS(SELECT 1 FROM game_settlements x WHERE x.session_id=s.session_id) "
+        "ORDER BY s.updated_ms DESC;";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql, &stmt)) return rows;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        HistoryRec rec;
+        rec.id = ColText(stmt, 0);
+        rec.map = ColText(stmt, 1);
+        rec.started = sqlite3_column_int64(stmt, 2);
+        rec.settlements = sqlite3_column_int(stmt, 4);
+        rec.events = sqlite3_column_int(stmt, 5);
+        rec.units = sqlite3_column_int(stmt, 6);
+        rows.push_back(rec);
+    }
+    sqlite3_finalize(stmt);
+    return rows;
+}
+
+void RecreateFonts() {
+    auto makeFont = [](int points, bool bold) {
+        return CreateFontW(-MulDiv(points, (int)g_dpi, 72), 0, 0, 0,
+            bold ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    };
+    if (g_fontTitle) DeleteObject(g_fontTitle);
+    if (g_fontBody) DeleteObject(g_fontBody);
+    if (g_fontBold) DeleteObject(g_fontBold);
+    g_fontTitle = makeFont(15, true);
+    g_fontBody = makeFont(9, false);
+    g_fontBold = makeFont(9, true);
+}
+
+void ApplyFonts() {
+    HWND labels[] = { g_title, g_brandSub, g_status, g_meta, g_search, g_refresh, g_history,
+        g_live, g_nav[0], g_nav[1], g_nav[2], g_pageLabel, g_prev, g_next,
+        g_topHistory, g_topLog, g_topSettings, g_winMin, g_winMax, g_winClose, g_statusBar };
+    for (HWND wnd : labels) {
+        if (wnd) SendMessageW(wnd, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+    }
+    if (g_title) SendMessageW(g_title, WM_SETFONT, (WPARAM)g_fontTitle, TRUE);
+    if (g_brandSub) SendMessageW(g_brandSub, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+    if (g_statusBar) SendMessageW(g_statusBar, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+    if (g_nav[0]) SendMessageW(g_nav[0], WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    if (g_nav[1]) SendMessageW(g_nav[1], WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    if (g_nav[2]) SendMessageW(g_nav[2], WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    if (g_bdTitle) SendMessageW(g_bdTitle, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    if (g_bdEyebrow) SendMessageW(g_bdEyebrow, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+    if (g_bdMeta) SendMessageW(g_bdMeta, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+    HWND allLists[4] = { g_lists[0], g_lists[1], g_lists[2], g_bdList };
+    for (HWND list : allLists) {
+        if (list) {
+            SendMessageW(list, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+            HWND header = ListView_GetHeader(list);
+            if (header) SendMessageW(header, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+        }
+    }
+}
+
+HWND CreateLabel(HWND parent, const wchar_t* text, DWORD style = SS_LEFT) {
+    return CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | style,
+        0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
+}
+
+HWND CreateOwnerButton(HWND parent, int id, const wchar_t* text) {
+    return CreateWindowExW(0, L"BUTTON", text,
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        0, 0, 0, 0, parent, (HMENU)(INT_PTR)id, g_instance, nullptr);
+}
+
+void AddColumn(HWND list, int index, const wchar_t* text, int width) {
+    LVCOLUMNW column = {};
+    column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+    column.fmt = LVCFMT_LEFT;
+    column.pszText = (LPWSTR)text;
+    column.cx = S(width);
+    ListView_InsertColumn(list, index, &column);
+}
+
+void StyleList(HWND list) {
+    ListView_SetExtendedListViewStyle(list,
+        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    SetWindowTheme(list, L"Explorer", nullptr);
+    HWND header = ListView_GetHeader(list);
+    if (header) SetWindowTheme(header, L"DarkMode_Explorer", nullptr);
+    HIMAGELIST imageList = ImageList_Create(1, S(22), ILC_COLOR32, 1, 1);
+    ListView_SetImageList(list, imageList, LVSIL_SMALL);
+}
+
+
+void RecolorLists();
+void RefreshListHeader(HWND list);
+
+void ApplySkin(const std::wstring& name) {
+    int r = 17, g = 18, b = 15;
+    int pr = 31, pg = 28, pb = 21;
+    int gr = 20, gg = 21, gb = 18;
+    int ar = 24, ag = 25, ab = 21;
+    int lr = 48, lg = 50, lb = 40;
+    int kr = 239, kg = 196, kb = 95;
+    int tr = 238, tg = 226, tb = 195;
+    int mr = 164, mg = 158, mb = 142;
+    int sr = 60, sg = 50, sb = 30;
+    int er = 28, eg = 29, eb = 25;
+    if (name == L"frost") {
+        r = 7; g = 27; b = 42; pr = 13; pg = 38; pb = 55;
+        gr = 10; gg = 33; gb = 50; ar = 14; ag = 42; ab = 60;
+        lr = 38; lg = 70; lb = 90; kr = 120; kg = 208; kb = 241;
+        tr = 220; tg = 240; tb = 250; mr = 150; mg = 180; mb = 195;
+        sr = 30; sg = 60; sb = 80; er = 12; eg = 35; eb = 52;
+    } else if (name == L"crimson") {
+        r = 26; g = 8; b = 12; pr = 47; pg = 18; pb = 24;
+        gr = 35; gg = 14; gb = 20; ar = 40; ag = 16; ab = 22;
+        lr = 90; lg = 45; lb = 50; kr = 244; kg = 154; kb = 147;
+        tr = 250; tg = 225; tb = 225; mr = 190; mg = 150; mb = 150;
+        sr = 80; sg = 35; sb = 40; er = 40; eg = 16; eb = 22;
+    } else if (name == L"jade") {
+        r = 7; g = 29; b = 22; pr = 15; pg = 43; pb = 34;
+        gr = 10; gg = 36; gb = 28; ar = 14; ag = 48; ab = 38;
+        lr = 40; lg = 80; lb = 65; kr = 121; kg = 217; kb = 173;
+        tr = 220; tg = 250; tb = 235; mr = 150; mg = 190; mb = 175;
+        sr = 35; sg = 75; sb = 60; er = 12; eg = 38; eb = 30;
+    }
+    C_BG = RGB(r, g, b);
+    C_PANEL = RGB(pr, pg, pb);
+    C_GRID = RGB(gr, gg, gb);
+    C_ALT = RGB(ar, ag, ab);
+    C_LINE = RGB(lr, lg, lb);
+    C_GOLD = RGB(kr, kg, kb);
+    C_TEXT = RGB(tr, tg, tb);
+    C_MUTED = RGB(mr, mg, mb);
+    C_SEL = RGB(sr, sg, sb);
+    C_EDIT = RGB(er, eg, eb);
+
+    if (g_brBg) { DeleteObject(g_brBg); g_brBg = CreateSolidBrush(C_BG); }
+    if (g_brPanel) { DeleteObject(g_brPanel); g_brPanel = CreateSolidBrush(C_PANEL); }
+    if (g_brEdit) { DeleteObject(g_brEdit); g_brEdit = CreateSolidBrush(C_EDIT); }
+    RecolorLists();
+    if (g_main) {
+        InvalidateRect(g_main, nullptr, TRUE);
+        RedrawWindow(g_main, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+    if (g_histDrawer) InvalidateRect(g_histDrawer, nullptr, TRUE);
+    if (g_settingsDrawer) InvalidateRect(g_settingsDrawer, nullptr, TRUE);
+}
+
+void RecolorLists() {
+    HWND lists[6] = { g_lists[0], g_lists[1], g_lists[2], g_bdList, g_histList, nullptr };
+    for (HWND list : lists) {
+        if (!list) continue;
+        ListView_SetBkColor(list, C_GRID);
+        ListView_SetTextBkColor(list, C_GRID);
+        ListView_SetTextColor(list, C_TEXT);
+        RefreshListHeader(list);
+        InvalidateRect(list, nullptr, TRUE);
+    }
+}
+
+LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+void ToggleSettingsDrawer();
+
+void RefreshListHeader(HWND list) {
+    HWND header = ListView_GetHeader(list);
+    if (header) {
+        SetWindowTheme(header, L"Explorer", nullptr);
+        SendMessageW(header, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+    }
+}
+
+void CreateListColumns() {
+    AddColumn(g_lists[0], 0, L"时间", 110);
+    AddColumn(g_lists[0], 1, L"触发单位", 180);
+    AddColumn(g_lists[0], 2, L"类型码", 80);
+    AddColumn(g_lists[0], 3, L"实例ID", 100);
+    AddColumn(g_lists[0], 4, L"玩家", 78);
+    AddColumn(g_lists[0], 5, L"结局", 62);
+    AddColumn(g_lists[0], 6, L"实例", 52);
+    AddColumn(g_lists[0], 7, L"受击", 58);
+    AddColumn(g_lists[0], 8, L"总伤害", 92);
+    AddColumn(g_lists[0], 9, L"最大单次", 92);
+    AddColumn(g_lists[0], 10, L"最惨1秒", 92);
+    AddColumn(g_lists[0], 11, L"秒伤", 82);
+    AddColumn(g_lists[0], 12, L"存活s", 70);
+    AddColumn(g_lists[0], 13, L"战斗s", 70);
+
+    AddColumn(g_lists[1], 0, L"时间", 110);
+    AddColumn(g_lists[1], 1, L"触发单位", 180);
+    AddColumn(g_lists[1], 2, L"伤害来源", 180);
+    AddColumn(g_lists[1], 3, L"攻击 / 远程 / 攻击类型 / 伤害类型", 230);
+    AddColumn(g_lists[1], 4, L"层", 46);
+    AddColumn(g_lists[1], 5, L"原始伤害", 84);
+    AddColumn(g_lists[1], 6, L"引擎伤害", 84);
+    AddColumn(g_lists[1], 7, L"地图伤害", 84);
+    AddColumn(g_lists[1], 8, L"净掉血", 84);
+    AddColumn(g_lists[1], 9, L"倍数", 64);
+    AddColumn(g_lists[1], 10, L"本层前血→后血", 160);
+    AddColumn(g_lists[1], 11, L"实例ID", 104);
+    AddColumn(g_lists[1], 12, L"触发玩家", 82);
+    AddColumn(g_lists[1], 13, L"实例ID", 104);
+    AddColumn(g_lists[1], 14, L"来源玩家", 82);
+
+    AddColumn(g_lists[2], 0, L"类型码", 92);
+    AddColumn(g_lists[2], 1, L"单位名称（称谓）", 210);
+    AddColumn(g_lists[2], 2, L"最小攻击力", 90);
+    AddColumn(g_lists[2], 3, L"最大攻击力", 90);
+    AddColumn(g_lists[2], 4, L"攻击范围", 80);
+    AddColumn(g_lists[2], 5, L"护甲", 60);
+    AddColumn(g_lists[2], 6, L"攻击速度", 80);
+    AddColumn(g_lists[2], 7, L"攻击间隔", 80);
+    AddColumn(g_lists[2], 8, L"攻击频率", 80);
+    AddColumn(g_lists[2], 9, L"蝗虫", 54);
+    AddColumn(g_lists[2], 10, L"镜像", 54);
+    AddColumn(g_lists[2], 11, L"玩家", 72);
+    AddColumn(g_lists[2], 12, L"地址", 100);
+}
+
+void CreateControls(HWND parent) {
+    g_title = CreateLabel(parent, L"魔兽死亡结算");
+    g_brandSub = CreateLabel(parent, L"WAR3 DEATH SETTLEMENT · v2.3.0");
+    g_status = CreateLabel(parent, L"正在读取 SQLite…");
+    g_meta = CreateLabel(parent, L"");
+    ShowWindow(g_status, SW_HIDE);
+    ShowWindow(g_meta, SW_HIDE);
+    g_appIcon = LoadIconW(g_instance, MAKEINTRESOURCEW(1));
+
+    g_search = CreateWindowExW(0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_BORDER,
+        0, 0, 0, 0, parent, (HMENU)(INT_PTR)ID_SEARCH, g_instance, nullptr);
+    SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"搜索单位 / 类型码 / 地址，回车应用");
+
+    g_refresh = CreateOwnerButton(parent, ID_REFRESH, L"刷新");
+    g_history = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED |
+        CBS_HASSTRINGS | WS_VSCROLL,
+        0, 0, 0, 0, parent, (HMENU)(INT_PTR)ID_HISTORY, g_instance, nullptr);
+    g_live = CreateOwnerButton(parent, ID_LIVE, L"当前对局");
+    ShowWindow(g_refresh, SW_HIDE);
+    ShowWindow(g_history, SW_HIDE);
+    ShowWindow(g_live, SW_HIDE);
+
+    g_topHistory = CreateOwnerButton(parent, ID_TOP_HISTORY, L"历史");
+    g_topLog = CreateOwnerButton(parent, ID_TOP_LOG, L"日志");
+    g_topSettings = CreateOwnerButton(parent, ID_TOP_SETTINGS, L"设置");
+    g_winMin = CreateOwnerButton(parent, ID_WIN_MIN, L"—");
+    g_winMax = CreateOwnerButton(parent, ID_WIN_MAX, L"□");
+    g_winClose = CreateOwnerButton(parent, ID_WIN_CLOSE, L"×");
+    g_statusBar = CreateLabel(parent, L"", SS_LEFT | SS_NOPREFIX);
+
+    g_nav[0] = CreateOwnerButton(parent, ID_NAV_SETTLE, L"死亡结算");
+    g_nav[1] = CreateOwnerButton(parent, ID_NAV_EVENT, L"伤害事件");
+    g_nav[2] = CreateOwnerButton(parent, ID_NAV_UNIT, L"战场单位");
+
+    for (int i = 0; i < 3; ++i) {
+        g_lists[i] = CreateWindowExW(0, WC_LISTVIEW, L"",
+            WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL |
+            LVS_SHOWSELALWAYS | WS_BORDER,
+            0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
+        StyleList(g_lists[i]);
+    }
+    CreateListColumns();
+    for (HWND list : g_lists) RefreshListHeader(list);
+    ShowWindow(g_lists[1], SW_HIDE);
+
+    g_bdEyebrow = CreateLabel(parent, L"DAMAGE BREAKDOWN");
+    g_bdTitle = CreateLabel(parent, L"伤害构成");
+    g_bdMeta = CreateLabel(parent, L"");
+    g_bdList = CreateWindowExW(0, WC_LISTVIEW, L"",
+        WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL |
+        LVS_SHOWSELALWAYS | WS_BORDER,
+        0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
+    StyleList(g_bdList);
+    AddColumn(g_bdList, 0, L"伤害来源", 220);
+    AddColumn(g_bdList, 1, L"是否攻击", 80);
+    AddColumn(g_bdList, 2, L"是否远程", 80);
+    AddColumn(g_bdList, 3, L"攻击类型", 90);
+    AddColumn(g_bdList, 4, L"伤害类型", 90);
+    AddColumn(g_bdList, 5, L"笔数", 60);
+    AddColumn(g_bdList, 6, L"原始伤害", 90);
+    AddColumn(g_bdList, 7, L"引擎伤害", 90);
+    AddColumn(g_bdList, 8, L"地图伤害", 90);
+    AddColumn(g_bdList, 9, L"净掉血", 90);
+    AddColumn(g_bdList, 10, L"占比", 70);
+    RefreshListHeader(g_bdList);
+    ShowWindow(g_lists[2], SW_HIDE);
+
+    g_pageLabel = CreateLabel(parent, L"", SS_LEFT | SS_NOPREFIX);
+    g_prev = CreateOwnerButton(parent, ID_PREV, L"上一页");
+    g_next = CreateOwnerButton(parent, ID_NEXT, L"下一页");
+
+    RecreateFonts();
+    ApplyFonts();
+
+    WNDCLASSEXW drawerClass = {};
+    drawerClass.cbSize = sizeof(drawerClass);
+    drawerClass.lpfnWndProc = HistoryDrawerProc;
+    drawerClass.hInstance = g_instance;
+    drawerClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    drawerClass.hbrBackground = g_brPanel;
+    drawerClass.lpszClassName = L"DDHHistoryDrawer";
+    RegisterClassExW(&drawerClass);
+    g_histDrawer = CreateWindowExW(WS_EX_TOOLWINDOW, L"DDHHistoryDrawer", L"",
+        WS_POPUP | WS_BORDER, 0, 0, S(400), S(400),
+        parent, nullptr, g_instance, nullptr);
+    ShowWindow(g_histDrawer, SW_HIDE);
+
+    WNDCLASSEXW settingsClass = {};
+    settingsClass.cbSize = sizeof(settingsClass);
+    settingsClass.lpfnWndProc = SettingsDrawerProc;
+    settingsClass.hInstance = g_instance;
+    settingsClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    settingsClass.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    settingsClass.lpszClassName = L"DDHSettingsDrawer";
+    RegisterClassExW(&settingsClass);
+    g_settingsDrawer = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHSettingsDrawer", L"设置",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, S(560), S(700),
+        parent, nullptr, g_instance, nullptr);
+    ShowWindow(g_settingsDrawer, SW_HIDE);
+}
+
+void Layout() {
+    if (!g_main) return;
+    RECT rc;
+    GetClientRect(g_main, &rc);
+    int width = rc.right - rc.left;
+    int height = rc.bottom - rc.top;
+    int tabY = S(8);
+    int tabH = S(28);
+    int statusH = S(24);
+    int listX = S(12);
+    int listY = tabY + tabH + S(8);
+    int listW = std::max(10, width - S(24));
+    int bottom = height - statusH - S(4);
+
+    for (HWND hide : { g_title, g_brandSub, g_winMin, g_winMax, g_winClose }) {
+        if (hide) ShowWindow(hide, SW_HIDE);
+    }
+    for (int i = 0; i < 3; ++i) {
+        MoveWindow(g_nav[i], S(12) + i * S(140), tabY, S(130), tabH, TRUE);
+    }
+    MoveWindow(g_topSettings, width - S(196), tabY, S(56), tabH, TRUE);
+    MoveWindow(g_topLog, width - S(256), tabY, S(56), tabH, TRUE);
+    MoveWindow(g_topHistory, width - S(316), tabY, S(56), tabH, TRUE);
+    MoveWindow(g_search, width - S(636), tabY, S(310), tabH, TRUE);
+
+    int breakdownH = g_tab == 0 ? S(210) : 0;
+    int breakdownY = bottom - breakdownH;
+    int pagerY = (g_tab == 0 ? breakdownY : bottom) - S(36);
+    int listH = std::max(10, pagerY - listY - S(4));
+    for (HWND list : g_lists) {
+        MoveWindow(list, listX, listY, listW, listH, TRUE);
+    }
+
+    MoveWindow(g_pageLabel, listX + S(8), pagerY + S(6), S(380), S(24), TRUE);
+    MoveWindow(g_prev, listX + listW - S(190), pagerY, S(86), S(26), TRUE);
+    MoveWindow(g_next, listX + listW - S(98), pagerY, S(86), S(26), TRUE);
+    if (g_tab == 0) {
+        MoveWindow(g_bdEyebrow, listX + S(10), breakdownY + S(4), S(220), S(16), TRUE);
+        MoveWindow(g_bdTitle, listX + S(10), breakdownY + S(20), S(260), S(24), TRUE);
+        MoveWindow(g_bdMeta, listX + S(280), breakdownY + S(20), listW - S(296), S(24), TRUE);
+        MoveWindow(g_bdList, listX + S(8), breakdownY + S(48), listW - S(16),
+            std::max(10, breakdownH - S(52)), TRUE);
+    }
+    MoveWindow(g_statusBar, S(12), height - statusH + S(4), width - S(24), S(20), TRUE);
+}
+
+void UpdatePager();
+void LoadBreakdown(long long seq);
+void FillBreakdownList();
+
+void ShowTab(int tab) {
+    if (tab < 0 || tab > 2) return;
+    g_tab = tab;
+    for (int i = 0; i < 3; ++i) {
+        ShowWindow(g_lists[i], i == tab ? SW_SHOW : SW_HIDE);
+        InvalidateRect(g_nav[i], nullptr, TRUE);
+    }
+    for (HWND wnd : { g_bdEyebrow, g_bdTitle, g_bdMeta, g_bdList }) {
+        if (wnd) ShowWindow(wnd, tab == 0 ? SW_SHOW : SW_HIDE);
+    }
+    Layout();
+    UpdatePager();
+    if (tab == 0 && !g_settlements.empty()) {
+        int selected = ListView_GetNextItem(g_lists[0], -1, LVNI_SELECTED);
+        if (selected < 0) selected = 0;
+        LVITEMW item = {};
+        item.mask = LVIF_PARAM;
+        item.iItem = selected;
+        if (ListView_GetItem(g_lists[0], &item)) {
+            LoadBreakdown((long long)item.lParam);
+        }
+    }
+}
+
+void UpdatePager() {
+    int page = 0;
+    int total = 0;
+    if (g_tab == 0) {
+        page = g_settlePage;
+        total = g_settleTotal;
+    } else if (g_tab == 1) {
+        page = g_eventPage;
+        total = g_eventTotal;
+    } else {
+        ShowWindow(g_pageLabel, SW_HIDE);
+        ShowWindow(g_prev, SW_HIDE);
+        ShowWindow(g_next, SW_HIDE);
+        return;
+    }
+    ShowWindow(g_pageLabel, SW_SHOW);
+    ShowWindow(g_prev, SW_SHOW);
+    ShowWindow(g_next, SW_SHOW);
+    int size = g_tab == 0 ? 200 : 500;
+    int pages = total <= 0 ? 1 : (total + size - 1) / size;
+    SetWindowTextW(g_pageLabel, Fmt(L"共 %d 条 · 第 %d/%d 页", total, page + 1, pages).c_str());
+    EnableWindow(g_prev, page > 0);
+    EnableWindow(g_next, (page + 1) * size < total);
+    InvalidateRect(g_prev, nullptr, TRUE);
+    InvalidateRect(g_next, nullptr, TRUE);
+}
+
+void FillSettlements() {
+    SendMessageW(g_lists[0], WM_SETREDRAW, FALSE, 0);
+    HWND list = g_lists[0];
+    ListView_DeleteAllItems(list);
+    for (const Settlement& row : g_settlements) {
+        std::wstring name = DisplayUnitName(row.name, row.code);
+        LVITEMW item = {};
+        item.mask = LVIF_TEXT | LVIF_PARAM;
+        item.iItem = ListView_GetItemCount(list);
+        std::wstring timeText = WallText(row.wall);
+        item.pszText = (LPWSTR)timeText.c_str();
+        item.lParam = (LPARAM)row.seq;
+        int index = ListView_InsertItem(list, &item);
+        ListView_SetItemText(list, index, 1, (LPWSTR)name.c_str());
+        ListView_SetItemText(list, index, 2, (LPWSTR)row.code.c_str());
+        std::wstring addr = Fmt(L"0x%08X", row.victim);
+        ListView_SetItemText(list, index, 3, (LPWSTR)addr.c_str());
+        std::wstring player = PlayerText(row.owner);
+        ListView_SetItemText(list, index, 4, (LPWSTR)player.c_str());
+        ListView_SetItemText(list, index, 5, (LPWSTR)L"死亡");
+        ListView_SetItemText(list, index, 6, (LPWSTR)L"1");
+        std::wstring hits = Fmt(L"%d", row.hits);
+        ListView_SetItemText(list, index, 7, (LPWSTR)hits.c_str());
+        std::wstring total = Num(row.total);
+        ListView_SetItemText(list, index, 8, (LPWSTR)total.c_str());
+        std::wstring maxHit = Num(row.maxHit);
+        ListView_SetItemText(list, index, 9, (LPWSTR)maxHit.c_str());
+        std::wstring peak = Num(row.peak);
+        ListView_SetItemText(list, index, 10, (LPWSTR)peak.c_str());
+        std::wstring dps = Num(row.dps);
+        ListView_SetItemText(list, index, 11, (LPWSTR)dps.c_str());
+        std::wstring life = Fmt(L"%.1f", row.lifetime);
+        ListView_SetItemText(list, index, 12, (LPWSTR)life.c_str());
+        std::wstring combat = Fmt(L"%.1f", row.combat);
+        ListView_SetItemText(list, index, 13, (LPWSTR)combat.c_str());
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+}
+
+void FillEvents() {
+    SendMessageW(g_lists[1], WM_SETREDRAW, FALSE, 0);
+    HWND list = g_lists[1];
+    ListView_DeleteAllItems(list);
+    for (const EventRow& row : g_events) {
+        LVITEMW item = {};
+        item.mask = LVIF_TEXT | LVIF_PARAM;
+        item.iItem = ListView_GetItemCount(list);
+        item.pszText = (LPWSTR)row.time.c_str();
+        item.lParam = (LPARAM)row.seq;
+        int index = ListView_InsertItem(list, &item);
+        std::wstring victim = DisplayUnitName(row.victimName, row.victimCode);
+        ListView_SetItemText(list, index, 1, (LPWSTR)victim.c_str());
+        std::wstring source = DisplayUnitName(row.sourceName, row.sourceCode);
+        ListView_SetItemText(list, index, 2, (LPWSTR)source.c_str());
+        std::wstring composition = Fmt(L"%d / %d / %d / %s",
+            row.isAttack ? 1 : 0, row.isRanged ? 1 : 0, row.attackType,
+            DamageTypeText(row.damageType, row.damageMask).c_str());
+        ListView_SetItemText(list, index, 3, (LPWSTR)composition.c_str());
+        std::wstring depth = Fmt(L"%d", row.depth > 1 ? row.depth : 1);
+        ListView_SetItemText(list, index, 4, (LPWSTR)depth.c_str());
+        std::wstring amount = Num(row.amount);
+        ListView_SetItemText(list, index, 5, (LPWSTR)amount.c_str());
+        std::wstring engine = row.engineValid ? Num(row.engine) : L"?";
+        ListView_SetItemText(list, index, 6, (LPWSTR)engine.c_str());
+        std::wstring effective = row.effectiveValid ? Num(row.effective) : L"?";
+        ListView_SetItemText(list, index, 7, (LPWSTR)effective.c_str());
+        std::wstring net = row.hpValid ? Num(row.actual) : L"?";
+        ListView_SetItemText(list, index, 8, (LPWSTR)net.c_str());
+        std::wstring rate = row.rate > 0 ? CompactNum(row.rate) + L"×" : L"";
+        ListView_SetItemText(list, index, 9, (LPWSTR)rate.c_str());
+        std::wstring transition = row.hpValid
+            ? Num(row.hpBefore) + L"→" + Num(row.hpAfter)
+            : L"";
+        ListView_SetItemText(list, index, 10, (LPWSTR)transition.c_str());
+        std::wstring victimAddr = Fmt(L"0x%08X", row.victim);
+        ListView_SetItemText(list, index, 11, (LPWSTR)victimAddr.c_str());
+        std::wstring victimPlayer = PlayerText(row.victimOwner);
+        ListView_SetItemText(list, index, 12, (LPWSTR)victimPlayer.c_str());
+        std::wstring sourceAddr = Fmt(L"0x%08X", row.source);
+        ListView_SetItemText(list, index, 13, (LPWSTR)sourceAddr.c_str());
+        std::wstring sourcePlayer = PlayerText(row.sourceOwner);
+        ListView_SetItemText(list, index, 14, (LPWSTR)sourcePlayer.c_str());
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+}
+
+void FillUnits() {
+    SendMessageW(g_lists[2], WM_SETREDRAW, FALSE, 0);
+    HWND list = g_lists[2];
+    ListView_DeleteAllItems(list);
+    for (const UnitRow& row : g_unitView) {
+        LVITEMW item = {};
+        item.mask = LVIF_TEXT | LVIF_PARAM;
+        item.iItem = ListView_GetItemCount(list);
+        item.pszText = (LPWSTR)row.code.c_str();
+        item.lParam = (LPARAM)row.addr;
+        int index = ListView_InsertItem(list, &item);
+        std::wstring identity = CellText(
+            UnitIdentityVue(row.name, row.title, row.code, row.illusion));
+        ListView_SetItemText(list, index, 1, (LPWSTR)identity.c_str());
+        bool hasDamage = row.damageMin > 0 || row.damageMax > 0;
+        std::wstring damageMin = hasDamage ? CompactNum(row.damageMin) : L"?";
+        ListView_SetItemText(list, index, 2, (LPWSTR)damageMin.c_str());
+        std::wstring damageMax = hasDamage ? CompactNum(row.damageMax) : L"?";
+        ListView_SetItemText(list, index, 3, (LPWSTR)damageMax.c_str());
+        std::wstring range = row.attackRange > 0 ? CompactNum(row.attackRange) : L"?";
+        ListView_SetItemText(list, index, 4, (LPWSTR)range.c_str());
+        std::wstring armor = CompactNum(row.armor);
+        ListView_SetItemText(list, index, 5, (LPWSTR)armor.c_str());
+        std::wstring speed = row.attackSpeed > 0 ? CompactNum(row.attackSpeed) : L"?";
+        ListView_SetItemText(list, index, 6, (LPWSTR)speed.c_str());
+        std::wstring interval = row.attackInterval > 0
+            ? CompactNum(row.attackInterval) : L"?";
+        ListView_SetItemText(list, index, 7, (LPWSTR)interval.c_str());
+        std::wstring frequency = L"?";
+        if (row.attackSpeed > 0 && row.attackInterval > 0) {
+            double capped = std::min(row.attackSpeed, 5.0);
+            frequency = CompactNum(capped / row.attackInterval);
+        }
+        ListView_SetItemText(list, index, 8, (LPWSTR)frequency.c_str());
+        ListView_SetItemText(list, index, 9, (LPWSTR)(row.locust ? L"是" : L"否"));
+        ListView_SetItemText(list, index, 10, (LPWSTR)(row.illusion ? L"是" : L"否"));
+        std::wstring player = PlayerText(row.owner);
+        ListView_SetItemText(list, index, 11, (LPWSTR)player.c_str());
+        std::wstring addr = Fmt(L"0x%08X", row.addr);
+        ListView_SetItemText(list, index, 12, (LPWSTR)addr.c_str());
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+}
+
+
+void FillBreakdownList() {
+    HWND list = g_bdList;
+    if (!list) return;
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(list);
+    for (const DetailRow& row : g_breakdown) {
+        LVITEMW item = {};
+        item.mask = LVIF_TEXT;
+        item.iItem = ListView_GetItemCount(list);
+        std::wstring source = CellText(row.source);
+        item.pszText = (LPWSTR)source.c_str();
+        int index = ListView_InsertItem(list, &item);
+        ListView_SetItemText(list, index, 1, (LPWSTR)row.isAttack.c_str());
+        ListView_SetItemText(list, index, 2, (LPWSTR)row.isRanged.c_str());
+        ListView_SetItemText(list, index, 3, (LPWSTR)row.attackType.c_str());
+        ListView_SetItemText(list, index, 4, (LPWSTR)row.damageType.c_str());
+        std::wstring count = Fmt(L"%d", row.count);
+        ListView_SetItemText(list, index, 5, (LPWSTR)count.c_str());
+        std::wstring raw = row.count > 0 ? Num(row.raw) : L"?";
+        ListView_SetItemText(list, index, 6, (LPWSTR)raw.c_str());
+        std::wstring engine = row.engineValid ? Num(row.engine) : L"?";
+        ListView_SetItemText(list, index, 7, (LPWSTR)engine.c_str());
+        std::wstring map = row.mapValid ? Num(row.map) : L"?";
+        ListView_SetItemText(list, index, 8, (LPWSTR)map.c_str());
+        std::wstring net = row.netValid ? Num(row.net) : L"?";
+        ListView_SetItemText(list, index, 9, (LPWSTR)net.c_str());
+        std::wstring percent = Fmt(L"%.1f%%", row.percent);
+        ListView_SetItemText(list, index, 10, (LPWSTR)percent.c_str());
+    }
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, nullptr, TRUE);
+}
+
+void LoadBreakdown(long long seq) {
+    g_breakdownSeq = seq;
+    g_breakdown.clear();
+    if (!g_bdList) return;
+    const Settlement* settle = nullptr;
+    for (const Settlement& row : g_settlements) {
+        if (row.seq == seq) { settle = &row; break; }
+    }
+    if (!settle) {
+        SetWindowTextW(g_bdMeta, L"");
+        FillBreakdownList();
+        return;
+    }
+    SetWindowTextW(g_bdMeta,
+        CellText(UnitLabelText(settle->name, settle->code, settle->victim)).c_str());
+
+    std::string sql =
+        "SELECT source,source_code,source_name,amount,engine,final,actual,hp_before,"
+        "hp_after,hp_valid,attack_type,damage_mask,flag,final_flags,unit_flags "
+        "FROM game_events WHERE session_id=?1 AND victim=?2 "
+        "AND hp_valid=1 AND actual>0.005";
+    bool useTicks = settle->firstTick > 0 && settle->lastTick >= settle->firstTick;
+    if (useTicks) sql += " AND tick_ms>=?3 AND tick_ms<=?4";
+    else sql += " AND wall_ms<=?3";
+    sql += " ORDER BY wall_ms,seq;";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql.c_str(), &stmt)) {
+        FillBreakdownList();
+        return;
+    }
+    BindText(stmt, 1, g_activeSession);
+    sqlite3_bind_int64(stmt, 2, (sqlite3_int64)settle->victim);
+    if (useTicks) {
+        sqlite3_bind_int64(stmt, 3, settle->firstTick);
+        sqlite3_bind_int64(stmt, 4, settle->lastTick);
+    } else {
+        sqlite3_bind_int64(stmt, 3, settle->wall);
+    }
+
+    std::vector<DetailRow> groups;
+    std::vector<std::wstring> groupIdentities;
+    std::map<std::wstring, size_t> groupIndex;
+    double rawTotal = 0;
+    double netTotal = 0;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        unsigned sourceAddr = (unsigned)sqlite3_column_int64(stmt, 0);
+        std::wstring sourceCode = ColText(stmt, 1);
+        std::wstring sourceName = Wc3Clean(ColText(stmt, 2));
+        double amount = sqlite3_column_double(stmt, 3);
+        double engine = sqlite3_column_double(stmt, 4);
+        double finalValue = sqlite3_column_double(stmt, 5);
+        double actual = sqlite3_column_double(stmt, 6);
+        int attackType = sqlite3_column_int(stmt, 10);
+        unsigned mask = (unsigned)sqlite3_column_int64(stmt, 11);
+        long long flag = sqlite3_column_int64(stmt, 12);
+        long long finalFlags = sqlite3_column_int64(stmt, 13);
+        unsigned unitFlags = (unsigned)sqlite3_column_int64(stmt, 14);
+        bool illusion = (unitFlags & 4) != 0;
+        const UnitRow* unit = FindEventUnit(sourceCode, illusion);
+        if (unit) {
+            sourceName = MirrorLabelHost(
+                UnitIdentityBase(unit->name, unit->title, sourceCode), illusion);
+        }
+        std::wstring label = !sourceName.empty()
+            ? sourceName
+            : !sourceCode.empty() ? sourceCode : Fmt(L"%d", sourceAddr);
+        if (illusion && label.find(L"镜像") == std::wstring::npos) {
+            label += L"（镜像）";
+        }
+
+        int damageType = -1;
+        if (mask != 0) {
+            for (int bit = 31; bit >= 0; --bit) {
+                if (mask & (1u << bit)) { damageType = bit; break; }
+            }
+        }
+        std::wstring damageTypeText = damageType >= 0
+            ? Fmt(L"%d", damageType)
+            : L"0x" + Fmt(L"%X", mask);
+        int isAttack = (flag & 0x100) != 0 ? 1 : 0;
+        int isRanged = (flag & 1) != 0 ? 1 : 0;
+        std::wstring identity = LowerText(TrimText(sourceCode)) +
+            (illusion ? L"\x01M" : L"\x01N");
+        std::wstring key = identity + L"\x01" + std::to_wstring(isAttack) + L"\x01" +
+            std::to_wstring(isRanged) + L"\x01" + std::to_wstring(attackType) +
+            L"\x01" + damageTypeText;
+        auto found = groupIndex.find(key);
+        if (found == groupIndex.end()) {
+            DetailRow group;
+            group.source = label;
+            group.isAttack = isAttack ? L"1" : L"0";
+            group.isRanged = isRanged ? L"1" : L"0";
+            group.attackType = Fmt(L"%d", attackType);
+            group.damageType = damageTypeText;
+            groupIndex[key] = groups.size();
+            groupIdentities.push_back(identity);
+            groups.push_back(group);
+            found = groupIndex.find(key);
+        }
+        DetailRow& group = groups[found->second];
+        bool engineValid = engine > 0.005;
+        bool finalValid = (finalFlags & 1) != 0;
+        double effective = finalValid ? finalValue : actual;
+        group.count++;
+        group.raw += amount;
+        if (engineValid) {
+            group.engine += engine;
+            group.engineValid = true;
+        }
+        group.map += effective;
+        group.mapValid = true;
+        group.net += actual;
+        group.netValid = true;
+        rawTotal += amount;
+        netTotal += actual;
+    }
+    sqlite3_finalize(stmt);
+
+    std::vector<DetailRow> summaries;
+    std::map<std::wstring, size_t> summaryIndex;
+    for (size_t i = 0; i < groups.size(); ++i) {
+        const DetailRow& group = groups[i];
+        auto found = summaryIndex.find(groupIdentities[i]);
+        if (found == summaryIndex.end()) {
+            DetailRow summary;
+            summary.source = L"Σ " + group.source;
+            summary.isAttack = L"汇总";
+            summary.summary = true;
+            summaryIndex[groupIdentities[i]] = summaries.size();
+            summaries.push_back(summary);
+            found = summaryIndex.find(groupIdentities[i]);
+        }
+        DetailRow& summary = summaries[found->second];
+        summary.count += group.count;
+        summary.raw += group.raw;
+        summary.engine += group.engine;
+        summary.engineValid |= group.engineValid;
+        summary.map += group.map;
+        summary.mapValid |= group.mapValid;
+        summary.net += group.net;
+        summary.netValid |= group.netValid;
+    }
+
+    auto percentOf = [&](double net, double raw) {
+        return netTotal > 0 ? net / netTotal * 100.0
+            : rawTotal > 0 ? raw / rawTotal * 100.0 : 0.0;
+    };
+    for (DetailRow& row : summaries) row.percent = percentOf(row.net, row.raw);
+    for (DetailRow& row : groups) row.percent = percentOf(row.net, row.raw);
+    std::stable_sort(groups.begin(), groups.end(),
+        [](const DetailRow& a, const DetailRow& b) { return a.raw > b.raw; });
+    std::stable_sort(summaries.begin(), summaries.end(),
+        [](const DetailRow& a, const DetailRow& b) { return a.raw > b.raw; });
+    g_breakdown = summaries;
+    g_breakdown.insert(g_breakdown.end(), groups.begin(), groups.end());
+    FillBreakdownList();
+}
+
+void ReloadHistoryCombo() {
+    g_historyRows.clear();
+    g_historyRows = LoadHistory();
+    SendMessageW(g_history, CB_RESETCONTENT, 0, 0);
+    int liveIndex = (int)SendMessageW(g_history, CB_ADDSTRING, 0,
+        (LPARAM)L"当前对局（实时）");
+    SendMessageW(g_history, CB_SETITEMDATA, liveIndex, (LPARAM)0);
+    for (size_t i = 0; i < g_historyRows.size(); ++i) {
+        const HistoryRec& rec = g_historyRows[i];
+        std::wstring map = rec.map.empty() ? L"未知地图" : rec.map;
+        std::wstring text = Fmt(L"%s · %s · 死亡%d · 事件%d",
+            DateText(rec.started).c_str(), map.c_str(), rec.settlements, rec.events);
+        int index = (int)SendMessageW(g_history, CB_ADDSTRING, 0, (LPARAM)text.c_str());
+        SendMessageW(g_history, CB_SETITEMDATA, index, (LPARAM)(i + 1));
+    }
+    int selection = 0;
+    if (!g_session.empty()) {
+        for (size_t i = 0; i < g_historyRows.size(); ++i) {
+            if (g_historyRows[i].id == g_session) {
+                selection = (int)(i + 1);
+                break;
+            }
+        }
+    }
+    SendMessageW(g_history, CB_SETCURSEL, selection, 0);
+}
+
+void UpdateStatusBar() {
+    wchar_t status[512] = {};
+    wchar_t meta[512] = {};
+    if (g_status) GetWindowTextW(g_status, status, _countof(status));
+    if (g_meta) GetWindowTextW(g_meta, meta, _countof(meta));
+    std::wstring text = L"● ";
+    text += status;
+    if (meta[0]) {
+        text += L" · ";
+        text += meta;
+    }
+    if (g_statusBar) SetWindowTextW(g_statusBar, text.c_str());
+}
+
+void RefreshAll(HWND hwnd) {
+    if (g_busy) return;
+    g_busy = true;
+    SetWindowTextW(g_status, L"正在读取 SQLite…");
+
+    if (!OpenDb()) {
+        SetWindowTextW(g_status, L"打不开 ddh-events.db，请先让 WFE 写入数据。");
+        UpdateStatusBar();
+        g_busy = false;
+        return;
+    }
+
+    std::wstring session = g_session;
+    if (session.empty()) session = LatestSession();
+    g_activeSession = session;
+
+    if (session.empty()) {
+        SetWindowTextW(g_status, L"SQLite 中还没有对局会话。");
+        SetWindowTextW(g_meta, L"");
+        g_settlements.clear();
+        g_events.clear();
+        g_units.clear();
+        g_unitView.clear();
+        FillSettlements();
+        FillEvents();
+        FillUnits();
+        g_settleTotal = g_eventTotal = 0;
+        UpdatePager();
+        UpdateStatusBar();
+        g_busy = false;
+        return;
+    }
+
+    std::wstring map;
+    int settles = 0, events = 0, units = 0;
+    if (!QuerySessionMeta(session, map, settles, events, units)) {
+        SetWindowTextW(g_status, L"读取会话信息失败。");
+        g_busy = false;
+        return;
+    }
+    std::wstring mapText = map.empty() ? L"未知地图" : map;
+    std::wstring sid = session.size() > 12 ? session.substr(0, 12) : session;
+    std::wstring mode = g_session.empty() ? L"实时" : L"历史";
+    SetWindowTextW(g_status, g_session.empty() ? L"SQLite 实时数据" : L"历史会话");
+    SetWindowTextW(g_meta, Fmt(L"%s · %s · 会话 %s · 死亡 %d · 事件 %d · 单位 %d",
+        mode.c_str(), mapText.c_str(), sid.c_str(), settles, events, units).c_str());
+
+    std::wstring dataKey = session + L"|" + g_query + L"|" +
+        std::to_wstring(g_settlePage) + L"|" + std::to_wstring(g_eventPage) + L"|" +
+        std::to_wstring(settles) + L"|" + std::to_wstring(events) + L"|" +
+        std::to_wstring(units);
+    if (dataKey == g_lastDataKey) {
+        UpdateStatusBar();
+        g_busy = false;
+        return;
+    }
+
+    LoadSettlements(g_activeSession, g_query, g_settlePage, g_settlements, g_settleTotal);
+    LoadEvents(g_activeSession, g_query, g_eventPage, g_events, g_eventTotal);
+    LoadUnits(g_activeSession, g_units);
+    BuildUnitView(g_query);
+    ResolveIdentities();
+
+    FillSettlements();
+    FillEvents();
+    FillUnits();
+    if (!g_settlements.empty()) {
+        int selected = ListView_GetNextItem(g_lists[0], -1, LVNI_SELECTED);
+        if (selected < 0) {
+            ListView_SetItemState(g_lists[0], 0,
+                LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            selected = 0;
+        }
+        LVITEMW item = {};
+        item.mask = LVIF_PARAM;
+        item.iItem = selected;
+        if (ListView_GetItem(g_lists[0], &item)) {
+            LoadBreakdown((long long)item.lParam);
+        }
+    } else {
+        g_breakdown.clear();
+        FillBreakdownList();
+        SetWindowTextW(g_bdMeta, L"");
+    }
+    UpdatePager();
+    UpdateStatusBar();
+    g_lastDataKey = dataKey;
+    g_busy = false;
+    (void)hwnd;
+}
+
+void ShowDetail(HWND owner, long long seq);
+
+LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR) {
+    if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+        wchar_t buffer[512] = {};
+        GetWindowTextW(hwnd, buffer, _countof(buffer));
+        g_query = buffer;
+        g_settlePage = 0;
+        g_eventPage = 0;
+        RefreshAll(g_main);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+        SetWindowTextW(hwnd, L"");
+        g_query.clear();
+        g_settlePage = 0;
+        g_eventPage = 0;
+        RefreshAll(g_main);
+        return 0;
+    }
+    if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE)) return 0;
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+void DrawOwnerButton(const DRAWITEMSTRUCT* item) {
+    if (!item) return;
+    int id = GetDlgCtrlID(item->hwndItem);
+    bool selected = id == ID_NAV_SETTLE && g_tab == 0 ||
+        id == ID_NAV_EVENT && g_tab == 1 ||
+        id == ID_NAV_UNIT && g_tab == 2;
+    bool pressed = (item->itemState & ODS_SELECTED) != 0;
+    bool disabled = (item->itemState & ODS_DISABLED) != 0;
+
+    HDC dc = item->hDC;
+    RECT rc = item->rcItem;
+    COLORREF background = pressed ? RGB(45, 40, 28) : C_PANEL;
+    HBRUSH brush = CreateSolidBrush(background);
+    FillRect(dc, &rc, brush);
+    DeleteObject(brush);
+
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(86, 76, 48));
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, rc.left, rc.top, rc.right, rc.bottom);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    DeleteObject(pen);
+
+    if (selected) {
+        RECT bar = { rc.left + S(6), rc.bottom - S(3), rc.right - S(6), rc.bottom - 1 };
+        HBRUSH gold = CreateSolidBrush(C_GOLD);
+        FillRect(dc, &bar, gold);
+        DeleteObject(gold);
+    }
+
+    wchar_t text[128] = {};
+    GetWindowTextW(item->hwndItem, text, _countof(text));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, disabled ? RGB(92, 88, 78) : (selected ? C_GOLD : C_TEXT));
+    HGDIOBJ oldFont = SelectObject(dc, g_fontBold);
+    RECT textRc = rc;
+    if (selected) textRc.left += S(8);
+    DrawTextW(dc, text, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, oldFont);
+}
+
+void DrawComboItem(const DRAWITEMSTRUCT* item, bool closed) {
+    if (!item) return;
+    if (item->itemID == (UINT)-1) {
+        // Draw the closed selection.
+        wchar_t text[512] = {};
+        int sel = (int)SendMessageW(item->hwndItem, CB_GETCURSEL, 0, 0);
+        if (sel >= 0) {
+            SendMessageW(item->hwndItem, CB_GETLBTEXT, sel, (LPARAM)text);
+        }
+        RECT rc = item->rcItem;
+        HBRUSH brush = CreateSolidBrush(C_EDIT);
+        FillRect(item->hDC, &rc, brush);
+        DeleteObject(brush);
+        SetBkMode(item->hDC, TRANSPARENT);
+        SetTextColor(item->hDC, C_TEXT);
+        RECT textRc = rc;
+        textRc.left += S(6);
+        DrawTextW(item->hDC, text, -1, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    bool selected = (item->itemState & ODS_SELECTED) != 0;
+    RECT rc = item->rcItem;
+    HBRUSH brush = CreateSolidBrush(selected ? C_SEL : C_PANEL);
+    FillRect(item->hDC, &rc, brush);
+    DeleteObject(brush);
+    wchar_t text[512] = {};
+    SendMessageW(item->hwndItem, CB_GETLBTEXT, item->itemID, (LPARAM)text);
+    SetBkMode(item->hDC, TRANSPARENT);
+    SetTextColor(item->hDC, selected ? C_GOLD : C_TEXT);
+    RECT textRc = rc;
+    textRc.left += S(6);
+    DrawTextW(item->hDC, text, -1, &textRc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    (void)closed;
+}
+
+LRESULT CALLBACK DetailProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    DetailData* data = (DetailData*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+        data = (DetailData*)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+        int dark = 1;
+        DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+        data->titleWnd = CreateLabel(hwnd, data->title.c_str());
+        data->metaWnd = CreateLabel(hwnd, data->meta.c_str());
+        data->list = CreateWindowExW(0, WC_LISTVIEW, L"",
+            WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER,
+            0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
+        StyleList(data->list);
+        SendMessageW(data->list, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+        AddColumn(data->list, 0, L"伤害来源", 220);
+        AddColumn(data->list, 1, L"笔数", 60);
+        AddColumn(data->list, 2, L"原始伤害", 90);
+        AddColumn(data->list, 3, L"引擎伤害", 90);
+        AddColumn(data->list, 4, L"净掉血", 90);
+        AddColumn(data->list, 5, L"占比", 70);
+        RefreshListHeader(data->list);
+        for (const DetailRow& row : data->rows) {
+            LVITEMW item = {};
+            item.mask = LVIF_TEXT;
+            item.iItem = ListView_GetItemCount(data->list);
+            item.pszText = (LPWSTR)row.source.c_str();
+            int index = ListView_InsertItem(data->list, &item);
+            std::wstring count = Fmt(L"%d", row.count);
+            ListView_SetItemText(data->list, index, 1, (LPWSTR)count.c_str());
+            std::wstring raw = Num(row.raw);
+            ListView_SetItemText(data->list, index, 2, (LPWSTR)raw.c_str());
+            std::wstring engine = Num(row.engine);
+            ListView_SetItemText(data->list, index, 3, (LPWSTR)engine.c_str());
+            std::wstring net = Num(row.net);
+            ListView_SetItemText(data->list, index, 4, (LPWSTR)net.c_str());
+            std::wstring percent = Fmt(L"%.2f%%", row.percent);
+            ListView_SetItemText(data->list, index, 5, (LPWSTR)percent.c_str());
+        }
+        SendMessageW(data->titleWnd, WM_SETFONT, (WPARAM)g_fontTitle, TRUE);
+        SendMessageW(data->metaWnd, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+        return 0;
+    }
+    case WM_SIZE: {
+        if (!data) return 0;
+        int width = LOWORD(lp);
+        int height = HIWORD(lp);
+        MoveWindow(data->titleWnd, S(14), S(8), width - S(28), S(30), TRUE);
+        MoveWindow(data->metaWnd, S(14), S(40), width - S(28), S(22), TRUE);
+        MoveWindow(data->list, S(12), S(70), width - S(24), height - S(82), TRUE);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wp;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, (HWND)lp == data->titleWnd ? C_GOLD : C_MUTED);
+        return (LRESULT)g_brBg;
+    }
+    case WM_DRAWITEM: {
+        return 0;
+    }
+    case WM_NOTIFY: {
+        NMHDR* header = (NMHDR*)lp;
+        if (header->code == NM_CUSTOMDRAW && data && data->list) {
+            return 0;
+        }
+        if (false) {
+            HWND listHeader = ListView_GetHeader(data->list);
+            if (header->hwndFrom == listHeader) {
+                NMCUSTOMDRAW* hcd = (NMCUSTOMDRAW*)lp;
+                if (hcd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (hcd->dwDrawStage == CDDS_ITEMPREPAINT) {
+                    RECT rc = hcd->rc;
+                    HBRUSH back = CreateSolidBrush(C_PANEL);
+                    FillRect(hcd->hdc, &rc, back);
+                    DeleteObject(back);
+                    HPEN pen = CreatePen(PS_SOLID, 1, C_LINE);
+                    HGDIOBJ oldPen = SelectObject(hcd->hdc, pen);
+                    MoveToEx(hcd->hdc, rc.left, rc.bottom - 1, nullptr);
+                    LineTo(hcd->hdc, rc.right, rc.bottom - 1);
+                    SelectObject(hcd->hdc, oldPen);
+                    DeleteObject(pen);
+                    wchar_t text[256] = {};
+                    HDITEMW hi = {};
+                    hi.mask = HDI_TEXT;
+                    hi.pszText = text;
+                    hi.cchTextMax = _countof(text);
+                    Header_GetItem(listHeader, (int)hcd->dwItemSpec, &hi);
+                    SetBkMode(hcd->hdc, TRANSPARENT);
+                    SetTextColor(hcd->hdc, C_GOLD);
+                    HGDIOBJ oldFont = SelectObject(hcd->hdc, g_fontBold);
+                    RECT tr = rc;
+                    tr.left += S(8);
+                    DrawTextW(hcd->hdc, text, -1, &tr,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    SelectObject(hcd->hdc, oldFont);
+                    return CDRF_SKIPDEFAULT;
+                }
+                return 0;
+            }
+            NMLVCUSTOMDRAW* cd = (NMLVCUSTOMDRAW*)lp;
+            if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+            if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                if (cd->nmcd.uItemState & CDIS_SELECTED) {
+                    cd->clrTextBk = C_SEL;
+                    cd->clrText = C_TEXT;
+                } else if (cd->nmcd.dwItemSpec == 0) {
+                    cd->clrTextBk = C_ALT;
+                    cd->clrText = C_GOLD;
+                } else {
+                    cd->clrTextBk = C_GRID;
+                    cd->clrText = C_TEXT;
+                }
+                return CDRF_DODEFAULT;
+            }
+        }
+        return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* info = (MINMAXINFO*)lp;
+        info->ptMinTrackSize.x = S(720);
+        info->ptMinTrackSize.y = S(420);
+        return 0;
+    }
+    case WM_DESTROY:
+        if (g_detail == hwnd) g_detail = nullptr;
+        if (data) {
+            delete data;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ShowDetail(HWND owner, long long seq) {
+    const Settlement* found = nullptr;
+    for (const Settlement& row : g_settlements) {
+        if (row.seq == seq) { found = &row; break; }
+    }
+    if (!found) return;
+    if (g_detail && IsWindow(g_detail)) {
+        SetForegroundWindow(g_detail);
+        return;
+    }
+
+    DetailData* data = new DetailData();
+    data->title = L"伤害构成 · " + UnitText(found->name, found->code, found->victim);
+    data->meta = Fmt(L"死亡 %s · 总伤害 %s · 笔数 %d · 最大单次 %s · 最惨1秒 %s",
+        WallText(found->wall).c_str(), Num(found->total).c_str(), found->hits,
+        Num(found->maxHit).c_str(), Num(found->peak).c_str());
+
+    std::string sql =
+        "SELECT source_code,source_name,COUNT(*),SUM(amount),SUM(engine),"
+        "SUM(CASE WHEN hp_valid=1 THEN hp_before-hp_after ELSE final END) "
+        "FROM game_events WHERE session_id=?1 AND victim=?2";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql.c_str(), &stmt)) {
+        delete data;
+        return;
+    }
+    // Re-prepare with the optional tick window.
+    sqlite3_finalize(stmt);
+    bool useTicks = found->firstTick > 0 && found->lastTick >= found->firstTick;
+    if (useTicks) {
+        sql += " AND tick_ms>=?3 AND tick_ms<=?4";
+    }
+    sql += " GROUP BY source_code,source_name ORDER BY SUM(amount) DESC;";
+    if (!Prepare(sql.c_str(), &stmt)) {
+        delete data;
+        return;
+    }
+    BindText(stmt, 1, g_activeSession);
+    sqlite3_bind_int64(stmt, 2, (sqlite3_int64)found->victim);
+    if (useTicks) {
+        sqlite3_bind_int64(stmt, 3, found->firstTick);
+        sqlite3_bind_int64(stmt, 4, found->lastTick);
+    }
+    double totalRaw = 0;
+    std::vector<DetailRow> rows;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        DetailRow row;
+        std::wstring code = ColText(stmt, 0);
+        std::wstring name = ColText(stmt, 1);
+        row.source = UnitText(name, code, 0);
+        row.count = sqlite3_column_int(stmt, 2);
+        row.raw = sqlite3_column_double(stmt, 3);
+        row.engine = sqlite3_column_double(stmt, 4);
+        row.net = sqlite3_column_double(stmt, 5);
+        totalRaw += row.raw;
+        rows.push_back(row);
+    }
+    sqlite3_finalize(stmt);
+
+    double totalEngine = 0, totalNet = 0;
+    int totalCount = 0;
+    for (DetailRow& row : rows) {
+        row.percent = totalRaw > 0 ? row.raw / totalRaw * 100.0 : 0;
+        totalEngine += row.engine;
+        totalNet += row.net;
+        totalCount += row.count;
+    }
+    DetailRow summary;
+    summary.source = L"汇总";
+    summary.count = totalCount;
+    summary.raw = totalRaw;
+    summary.engine = totalEngine;
+    summary.net = totalNet;
+    summary.percent = totalRaw > 0 ? 100.0 : 0;
+    summary.summary = true;
+    data->rows.push_back(summary);
+    for (const DetailRow& row : rows) data->rows.push_back(row);
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DetailProc;
+    wc.hInstance = g_instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(g_instance, MAKEINTRESOURCEW(1));
+    wc.hbrBackground = g_brBg;
+    wc.lpszClassName = L"DDHNativeDetail";
+    RegisterClassExW(&wc);
+
+    RECT ownerRect;
+    GetWindowRect(owner, &ownerRect);
+    int width = S(980), height = S(620);
+    int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
+    int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - height) / 2;
+    g_detail = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHNativeDetail", L"伤害构成",
+        WS_OVERLAPPEDWINDOW, x, y, width, height, owner, nullptr, g_instance, data);
+    if (!g_detail) {
+        delete data;
+        return;
+    }
+    ShowWindow(g_detail, SW_SHOW);
+    UpdateWindow(g_detail);
+}
+
+
+void FillHistoryDrawer() {
+    if (!g_histList) return;
+    ListView_DeleteAllItems(g_histList);
+    LVITEMW item = {};
+    item.mask = LVIF_TEXT | LVIF_PARAM;
+    item.iItem = 0;
+    item.pszText = (LPWSTR)L"当前对局（实时）";
+    item.lParam = -1;
+    ListView_InsertItem(g_histList, &item);
+    ListView_SetItemText(g_histList, 0, 1, (LPWSTR)L"实时");
+    for (size_t i = 0; i < g_historyRows.size(); ++i) {
+        const HistoryRec& rec = g_historyRows[i];
+        std::wstring map = rec.map.empty() ? L"未知地图" : rec.map;
+        int index = ListView_GetItemCount(g_histList);
+        LVITEMW row = {};
+        row.mask = LVIF_TEXT | LVIF_PARAM;
+        row.iItem = index;
+        std::wstring when = DateText(rec.started);
+        row.pszText = (LPWSTR)when.c_str();
+        row.lParam = (LPARAM)i;
+        int at = ListView_InsertItem(g_histList, &row);
+        ListView_SetItemText(g_histList, at, 1, (LPWSTR)map.c_str());
+        std::wstring deaths = Fmt(L"%d", rec.settlements);
+        ListView_SetItemText(g_histList, at, 2, (LPWSTR)deaths.c_str());
+        std::wstring events = Fmt(L"%d", rec.events);
+        ListView_SetItemText(g_histList, at, 3, (LPWSTR)events.c_str());
+    }
+}
+
+void LoadHistoryIndex(int index) {
+    if (index < 0) {
+        g_session.clear();
+        SetTimer(g_main, TIMER_REFRESH, 1500, nullptr);
+    } else if ((size_t)index < g_historyRows.size()) {
+        g_session = g_historyRows[index].id;
+        KillTimer(g_main, TIMER_REFRESH);
+    }
+    g_settlePage = 0;
+    g_eventPage = 0;
+    RefreshAll(g_main);
+    if (g_histDrawer) ShowWindow(g_histDrawer, SW_HIDE);
+    g_histOpen = false;
+}
+
+void PositionHistoryDrawer() {
+    if (!g_histDrawer) return;
+    RECT client;
+    GetClientRect(g_main, &client);
+    POINT origin = { 0, 0 };
+    ClientToScreen(g_main, &origin);
+    int width = S(400);
+    int top = origin.y + S(56);
+    MoveWindow(g_histDrawer, origin.x + client.right - width, top, width,
+        origin.y + client.bottom - top, TRUE);
+}
+
+void ToggleHistoryDrawer() {
+    if (!g_histDrawer) return;
+    if (IsWindowVisible(g_histDrawer)) {
+        ShowWindow(g_histDrawer, SW_HIDE);
+        g_histOpen = false;
+        return;
+    }
+    g_historyRows = LoadHistory();
+    FillHistoryDrawer();
+    PositionHistoryDrawer();
+    ShowWindow(g_histDrawer, SW_SHOW);
+    BringWindowToTop(g_histDrawer);
+    SetWindowPos(g_histDrawer, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    UpdateWindow(g_histDrawer);
+    g_histOpen = true;
+}
+
+LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    static HWND title = nullptr;
+    static HWND closeButton = nullptr;
+    switch (msg) {
+    case WM_CREATE:
+        title = CreateWindowExW(0, L"STATIC", L"历史会话",
+            WS_CHILD | WS_VISIBLE | SS_LEFT,
+            0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
+        closeButton = CreateWindowExW(0, L"BUTTON", L"×",
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_HIST_CLOSE, g_instance, nullptr);
+        g_histList = CreateWindowExW(0, WC_LISTVIEW, L"",
+            WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER,
+            0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
+        StyleList(g_histList);
+        SendMessageW(g_histList, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
+        AddColumn(g_histList, 0, L"时间", 96);
+        AddColumn(g_histList, 1, L"地图", 180);
+        AddColumn(g_histList, 2, L"死亡", 56);
+        AddColumn(g_histList, 3, L"事件", 56);
+        RefreshListHeader(g_histList);
+        SendMessageW(title, WM_SETFONT, (WPARAM)g_fontTitle, TRUE);
+        SendMessageW(closeButton, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+        return 0;
+    case WM_SIZE: {
+        int width = LOWORD(lp);
+        int height = HIWORD(lp);
+        MoveWindow(title, S(14), S(12), width - S(70), S(30), TRUE);
+        MoveWindow(closeButton, width - S(44), S(10), S(32), S(28), TRUE);
+        MoveWindow(g_histList, S(10), S(50), width - S(20), height - S(60), TRUE);
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps = {};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect(dc, &rc, g_brPanel);
+        HPEN pen = CreatePen(PS_SOLID, 1, C_GOLD);
+        HGDIOBJ old = SelectObject(dc, pen);
+        MoveToEx(dc, 0, 0, nullptr);
+        LineTo(dc, 0, rc.bottom);
+        SelectObject(dc, old);
+        DeleteObject(pen);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wp;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, C_GOLD);
+        return (LRESULT)g_brPanel;
+    }
+    case WM_DRAWITEM:
+        DrawOwnerButton((DRAWITEMSTRUCT*)lp);
+        return TRUE;
+    case WM_COMMAND:
+        if (LOWORD(wp) == ID_HIST_CLOSE) {
+            ShowWindow(hwnd, SW_HIDE);
+            g_histOpen = false;
+            return 0;
+        }
+        return 0;
+    case WM_NOTIFY: {
+        NMHDR* header = (NMHDR*)lp;
+        if (header->hwndFrom == g_histList && header->code == NM_DBLCLK) {
+            NMITEMACTIVATE* activate = (NMITEMACTIVATE*)lp;
+            if (activate->iItem >= 0) {
+                LVITEMW item = {};
+                item.mask = LVIF_PARAM;
+                item.iItem = activate->iItem;
+                if (ListView_GetItem(g_histList, &item)) {
+                    LoadHistoryIndex((int)item.lParam);
+                }
+            }
+        }
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+
+std::wstring ReadSetting(const wchar_t* key, const wchar_t* fallback) {
+    if (!g_db && !OpenDb()) return fallback;
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare("SELECT value FROM app_settings WHERE key=?1 LIMIT 1;", &stmt)) return fallback;
+    BindText(stmt, 1, key);
+    std::wstring value = fallback;
+    if (sqlite3_step(stmt) == SQLITE_ROW) value = ColText(stmt, 0);
+    sqlite3_finalize(stmt);
+    return value;
+}
+
+void SetCheck(HWND box, bool on) {
+    if (box) SendMessageW(box, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
+bool IsChecked(HWND box) {
+    return box && SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+void FillSettingsControls() {
+    if (!g_setLang) return;
+    const wchar_t* languages[] = { L"CN", L"EN", L"RU", L"SE", L"DE", L"VN", L"KR", L"ES", L"PT" };
+    const wchar_t* languageLabels[] = { L"中文", L"English", L"Русский", L"Svenska", L"Deutsch",
+        L"Tiếng Việt", L"한국어", L"Español", L"Português" };
+    const wchar_t* skins[] = { L"ember", L"frost", L"crimson", L"jade" };
+    const wchar_t* skinLabels[] = { L"Ember", L"Frost", L"Crimson", L"Jade" };
+
+    SendMessageW(g_setLang, CB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < 9; ++i) {
+        int at = (int)SendMessageW(g_setLang, CB_ADDSTRING, 0, (LPARAM)languageLabels[i]);
+        SendMessageW(g_setLang, CB_SETITEMDATA, at, (LPARAM)languages[i]);
+    }
+    SendMessageW(g_setSkin, CB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < 4; ++i) {
+        int at = (int)SendMessageW(g_setSkin, CB_ADDSTRING, 0, (LPARAM)skinLabels[i]);
+        SendMessageW(g_setSkin, CB_SETITEMDATA, at, (LPARAM)skins[i]);
+    }
+
+    std::wstring language = ReadSetting(L"ui_language", L"CN");
+    int languageIndex = 0;
+    for (int i = 0; i < 9; ++i) if (language == languages[i]) languageIndex = i;
+    SendMessageW(g_setLang, CB_SETCURSEL, languageIndex, 0);
+    std::wstring skin = ReadSetting(L"ui_skin", L"ember");
+    int skinIndex = 0;
+    for (int i = 0; i < 4; ++i) if (skin == skins[i]) skinIndex = i;
+    SendMessageW(g_setSkin, CB_SETCURSEL, skinIndex, 0);
+    SetCheck(g_setSummary, ReadSetting(L"ingame_death_summary", L"1") != L"0");
+    bool hero = ReadSetting(L"summary_name_mode", L"player") == L"hero";
+    SetCheck(g_setNamePlayer, !hero);
+    SetCheck(g_setNameHero, hero);
+    bool model = ReadSetting(L"model_enabled", L"1") != L"0";
+    SetCheck(g_setAvatar2D, !model);
+    SetCheck(g_setAvatar3D, model);
+    SetCheck(g_setDebug, ReadSetting(L"debug_enabled", L"0") == L"1");
+    SetCheck(g_setDebugLog, ReadSetting(L"debug_log", L"0") == L"1");
+    SetCheck(g_setSelftest, ReadSetting(L"model_selftest", L"0") == L"1");
+    SetCheck(g_setPanel, ReadSetting(L"model2_panel_test", L"0") == L"1");
+    SetCheck(g_setMap, ReadSetting(L"map_scan", L"0") == L"1");
+    SetCheck(g_setHook, ReadSetting(L"hook_model", L"0") == L"1");
+    SetCheck(g_setProbe, ReadSetting(L"engine_probe", L"0") == L"1");
+    const wchar_t* hotkeyDefaults[] = { L"~", L"ctrl+alt+r", L"ctrl+alt+s", L"ctrl+alt+q", L"ctrl+alt+m" };
+    const wchar_t* hotkeyKeys[] = { L"hotkey_tilde", L"hotkey_record", L"hotkey_cancel",
+        L"hotkey_query", L"hotkey_selftest" };
+    for (int i = 0; i < 5; ++i) {
+        std::wstring value = ReadSetting(hotkeyKeys[i], hotkeyDefaults[i]);
+        SetWindowTextW(g_setHk[i], value.c_str());
+    }
+}
+
+std::wstring ComboData(HWND combo) {
+    int sel = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (sel < 0) return L"";
+    const wchar_t* data = (const wchar_t*)SendMessageW(combo, CB_GETITEMDATA, sel, 0);
+    return data ? data : L"";
+}
+
+bool WriteSetting(sqlite3_stmt* stmt, const wchar_t* key, const std::wstring& value) {
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    BindText(stmt, 1, key);
+    BindText(stmt, 2, value);
+    return sqlite3_step(stmt) == SQLITE_DONE;
+}
+
+void SaveSettingsFromDrawer() {
+    std::wstring path = DbPath();
+    if (path.empty()) return;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(ToU8(path).c_str(), &db,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return;
+    }
+    sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);",
+        nullptr, nullptr, nullptr);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db,
+        "INSERT INTO app_settings(key,value) VALUES(?1,?2) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value;", -1, &stmt, nullptr) == SQLITE_OK) {
+        WriteSetting(stmt, L"ingame_death_summary", IsChecked(g_setSummary) ? L"1" : L"0");
+        std::wstring language = ComboData(g_setLang);
+        WriteSetting(stmt, L"ui_language", language);
+        WriteSetting(stmt, L"ui_language_en", language == L"EN" ? L"1" : L"0");
+        WriteSetting(stmt, L"ui_language_id", L"0");
+        WriteSetting(stmt, L"ui_skin", ComboData(g_setSkin));
+        WriteSetting(stmt, L"summary_name_mode",
+            IsChecked(g_setNameHero) ? L"hero" : L"player");
+        WriteSetting(stmt, L"model_enabled",
+            IsChecked(g_setAvatar3D) ? L"1" : L"0");
+        WriteSetting(stmt, L"debug_enabled", IsChecked(g_setDebug) ? L"1" : L"0");
+        WriteSetting(stmt, L"debug_log", IsChecked(g_setDebugLog) ? L"1" : L"0");
+        WriteSetting(stmt, L"model_selftest", IsChecked(g_setSelftest) ? L"1" : L"0");
+        WriteSetting(stmt, L"model2_panel_test", IsChecked(g_setPanel) ? L"1" : L"0");
+        WriteSetting(stmt, L"map_scan", IsChecked(g_setMap) ? L"1" : L"0");
+        WriteSetting(stmt, L"hook_model", IsChecked(g_setHook) ? L"1" : L"0");
+        WriteSetting(stmt, L"engine_probe", IsChecked(g_setProbe) ? L"1" : L"0");
+        const wchar_t* hotkeyKeys[] = { L"hotkey_tilde", L"hotkey_record", L"hotkey_cancel",
+            L"hotkey_query", L"hotkey_selftest" };
+        for (int i = 0; i < 5; ++i) {
+            wchar_t buffer[128] = {};
+            GetWindowTextW(g_setHk[i], buffer, _countof(buffer));
+            std::wstring value = buffer;
+            for (auto& ch : value) ch = (wchar_t)towlower(ch);
+            WriteSetting(stmt, hotkeyKeys[i], value);
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+}
+
+void CloseSettingsDrawer(bool save) {
+    if (save) SaveSettingsFromDrawer();
+    if (g_settingsDrawer) ShowWindow(g_settingsDrawer, SW_HIDE);
+    if (g_main) {
+        EnableWindow(g_main, TRUE);
+        SetForegroundWindow(g_main);
+    }
+}
+
+void PositionSettingsDrawer() {
+    if (!g_settingsDrawer) return;
+    RECT mainRect;
+    GetWindowRect(g_main, &mainRect);
+    int width = S(560);
+    int height = S(700);
+    int left = mainRect.left + ((mainRect.right - mainRect.left) - width) / 2;
+    int top = mainRect.top + ((mainRect.bottom - mainRect.top) - height) / 2;
+    MoveWindow(g_settingsDrawer, left, top, width, height, TRUE);
+}
+
+void ToggleSettingsDrawer() {
+    if (!g_settingsDrawer) return;
+    if (IsWindowVisible(g_settingsDrawer)) {
+        CloseSettingsDrawer(false);
+        return;
+    }
+    if (g_histDrawer && IsWindowVisible(g_histDrawer)) {
+        ShowWindow(g_histDrawer, SW_HIDE);
+        g_histOpen = false;
+    }
+    FillSettingsControls();
+    PositionSettingsDrawer();
+    EnableWindow(g_main, FALSE);
+    ShowWindow(g_settingsDrawer, SW_SHOW);
+    SetForegroundWindow(g_settingsDrawer);
+    SetFocus(g_settingsDrawer);
+}
+
+LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE: {
+        HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        auto add = [&](const wchar_t* cls, const wchar_t* text, DWORD style,
+                       int x, int y, int w, int h, int id) {
+            HWND item = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
+                x, y, w, h, hwnd, (HMENU)(INT_PTR)id, g_instance, nullptr);
+            SendMessageW(item, WM_SETFONT, (WPARAM)font, TRUE);
+            return item;
+        };
+        int x = S(16);
+        int y = S(12);
+        int w = S(518);
+
+        add(L"BUTTON", L"界面", BS_GROUPBOX, x, y, w, S(82), 0);
+        add(L"STATIC", L"语言", SS_LEFT, x + S(16), y + S(22), S(72), S(20), 0);
+        g_setLang = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+            x + S(96), y + S(20), S(200), S(200), ID_SET_LANG);
+        add(L"STATIC", L"皮肤", SS_LEFT, x + S(16), y + S(52), S(72), S(20), 0);
+        g_setSkin = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+            x + S(96), y + S(50), S(200), S(200), ID_SET_SKIN);
+        y += S(92);
+
+        add(L"BUTTON", L"游戏内阵亡总结", BS_GROUPBOX, x, y, w, S(140), 0);
+        g_setSummary = add(L"BUTTON", L"游戏内显示阵亡总结", BS_AUTOCHECKBOX,
+            x + S(16), y + S(22), S(300), S(22), ID_SET_SUMMARY);
+        add(L"STATIC", L"伤害总结名称", SS_LEFT, x + S(16), y + S(52), S(120), S(20), 0);
+        g_setNamePlayer = add(L"BUTTON", L"玩家昵称",
+            BS_AUTORADIOBUTTON | WS_GROUP, x + S(140), y + S(50), S(110), S(22), ID_SET_NAME_PLAYER);
+        g_setNameHero = add(L"BUTTON", L"第一个英雄",
+            BS_AUTORADIOBUTTON, x + S(255), y + S(50), S(120), S(22), ID_SET_NAME_HERO);
+        add(L"STATIC", L"阵亡总结头像", SS_LEFT, x + S(16), y + S(84), S(120), S(20), 0);
+        g_setAvatar2D = add(L"BUTTON", L"2D 图标",
+            BS_AUTORADIOBUTTON | WS_GROUP, x + S(140), y + S(82), S(100), S(22), ID_SET_AVATAR_2D);
+        g_setAvatar3D = add(L"BUTTON", L"3D 模型",
+            BS_AUTORADIOBUTTON, x + S(250), y + S(82), S(100), S(22), ID_SET_AVATAR_3D);
+        y += S(150);
+
+        add(L"BUTTON", L"调试", BS_GROUPBOX, x, y, w, S(140), 0);
+        struct { const wchar_t* text; int id; HWND* box; } debug[] = {
+            { L"调试总开关", ID_SET_DEBUG, &g_setDebug },
+            { L"调试日志", ID_SET_DEBLOG, &g_setDebugLog },
+            { L"模型自检", ID_SET_SELFTEST, &g_setSelftest },
+            { L"模型面板自检", ID_SET_PANEL, &g_setPanel },
+            { L"地图扫描", ID_SET_MAP, &g_setMap },
+            { L"模型钩子调试", ID_SET_HOOK, &g_setHook },
+            { L"引擎伤害探针", ID_SET_PROBE, &g_setProbe },
+        };
+        for (int i = 0; i < 7; ++i) {
+            int col = i % 2;
+            int row = i / 2;
+            *debug[i].box = add(L"BUTTON", debug[i].text, BS_AUTOCHECKBOX,
+                x + S(16) + col * S(250), y + S(22) + row * S(26), S(230), S(22), debug[i].id);
+        }
+        y += S(150);
+
+        add(L"BUTTON", L"改键", BS_GROUPBOX, x, y, w, S(176), 0);
+        const wchar_t* hotkeyLabels[] = { L"展开 / 隐藏", L"记录选中单位", L"取消 / 清空",
+            L"查看统计", L"自检" };
+        for (int i = 0; i < 5; ++i) {
+            add(L"STATIC", hotkeyLabels[i], SS_LEFT,
+                x + S(16), y + S(24) + i * S(28), S(140), S(20), 0);
+            g_setHk[i] = add(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER,
+                x + S(160), y + S(22) + i * S(28), S(200), S(22), ID_SET_HK_TILDE + i);
+        }
+        y += S(186);
+
+        add(L"BUTTON", L"确定", BS_DEFPUSHBUTTON, S(270), y, S(80), S(28), ID_SET_OK);
+        add(L"BUTTON", L"取消", BS_PUSHBUTTON, S(360), y, S(80), S(28), ID_SET_CANCEL);
+        add(L"BUTTON", L"应用", BS_PUSHBUTTON, S(450), y, S(80), S(28), ID_SET_APPLY);
+        return 0;
+    }
+    case WM_COMMAND: {
+        int id = LOWORD(wp);
+        if (id == ID_SET_OK) {
+            CloseSettingsDrawer(true);
+            return 0;
+        }
+        if (id == ID_SET_CANCEL) {
+            CloseSettingsDrawer(false);
+            return 0;
+        }
+        if (id == ID_SET_APPLY) {
+            SaveSettingsFromDrawer();
+            return 0;
+        }
+        return 0;
+    }
+    case WM_CLOSE:
+        CloseSettingsDrawer(false);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void OpenLogsFolder() {
+    wchar_t root[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr,
+        SHGFP_TYPE_CURRENT, root))) {
+        return;
+    }
+    std::wstring path = std::wstring(root) + L"\\War3DeathSettlement\\logs";
+    CreateDirectoryW(path.c_str(), nullptr);
+    ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        g_main = hwnd;
+        g_brBg = CreateSolidBrush(C_BG);
+        g_brPanel = CreateSolidBrush(C_PANEL);
+        g_brEdit = CreateSolidBrush(C_EDIT);
+        CreateControls(hwnd);
+        SetTimer(hwnd, TIMER_REFRESH, 1500, nullptr);
+        ReloadHistoryCombo();
+        RefreshAll(hwnd);
+        Layout();
+        return 0;
+    case WM_NCCALCSIZE:
+        break;
+    case WM_NCHITTEST:
+        break;
+    case WM_PAINT:
+        break;
+    case WM_SIZE:
+        Layout();
+        PositionHistoryDrawer();
+        if (g_settingsDrawer && IsWindowVisible(g_settingsDrawer)) PositionSettingsDrawer();
+        return 0;
+    case WM_MOVE:
+        PositionHistoryDrawer();
+        if (g_settingsDrawer && IsWindowVisible(g_settingsDrawer)) PositionSettingsDrawer();
+        return 0;
+    case WM_TIMER:
+        if (wp == TIMER_REFRESH && g_session.empty()) RefreshAll(hwnd);
+        return 0;
+    case WM_COMMAND: {
+        int id = LOWORD(wp);
+        int notification = HIWORD(wp);
+        if (id == ID_WIN_MIN) {
+            ShowWindow(hwnd, SW_MINIMIZE);
+            return 0;
+        }
+        if (id == ID_WIN_MAX) {
+            ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            return 0;
+        }
+        if (id == ID_WIN_CLOSE) {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        if (id == ID_TOP_LOG) {
+            OpenLogsFolder();
+            return 0;
+        }
+        if (id == ID_TOP_SETTINGS) {
+            ToggleSettingsDrawer();
+            return 0;
+        }
+        if (id == ID_TOP_HISTORY) {
+            ToggleHistoryDrawer();
+            return 0;
+        }
+        if (id >= ID_NAV_SETTLE && id <= ID_NAV_UNIT) {
+            ShowTab(id - ID_NAV_SETTLE);
+            return 0;
+        }
+        if (id == ID_REFRESH) {
+            RefreshAll(hwnd);
+            return 0;
+        }
+        if (id == ID_LIVE) {
+            g_session.clear();
+            g_settlePage = 0;
+            g_eventPage = 0;
+            SendMessageW(g_history, CB_SETCURSEL, 0, 0);
+            SetTimer(hwnd, TIMER_REFRESH, 1500, nullptr);
+            RefreshAll(hwnd);
+            return 0;
+        }
+        if (id == ID_HISTORY && notification == CBN_SELCHANGE) {
+            int sel = (int)SendMessageW(g_history, CB_GETCURSEL, 0, 0);
+            LRESULT data = SendMessageW(g_history, CB_GETITEMDATA, sel, 0);
+            if (data > 0 && (size_t)(data - 1) < g_historyRows.size()) {
+                g_session = g_historyRows[data - 1].id;
+                KillTimer(hwnd, TIMER_REFRESH);
+            } else {
+                g_session.clear();
+                SetTimer(hwnd, TIMER_REFRESH, 1500, nullptr);
+            }
+            g_settlePage = 0;
+            g_eventPage = 0;
+            RefreshAll(hwnd);
+            return 0;
+        }
+        if (id == ID_PREV) {
+            if (g_tab == 0 && g_settlePage > 0) g_settlePage--;
+            if (g_tab == 1 && g_eventPage > 0) g_eventPage--;
+            RefreshAll(hwnd);
+            return 0;
+        }
+        if (id == ID_NEXT) {
+            if (g_tab == 0) g_settlePage++;
+            if (g_tab == 1) g_eventPage++;
+            RefreshAll(hwnd);
+            return 0;
+        }
+        return 0;
+    }
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT* item = (DRAWITEMSTRUCT*)lp;
+        if (item->CtlID == ID_HISTORY) {
+            DrawComboItem(item, false);
+        } else {
+            DrawOwnerButton(item);
+        }
+        return TRUE;
+    }
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT* measure = (MEASUREITEMSTRUCT*)lp;
+        if (measure->CtlID == ID_HISTORY) {
+            measure->itemHeight = S(22);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wp;
+        HWND control = (HWND)lp;
+        SetBkMode(dc, TRANSPARENT);
+        if (control == g_title) SetTextColor(dc, C_TEXT);
+        else if (control == g_brandSub) SetTextColor(dc, C_GOLD);
+        else if (control == g_status || control == g_meta || control == g_statusBar)
+            SetTextColor(dc, C_MUTED);
+        else if (control == g_bdTitle) SetTextColor(dc, C_GOLD);
+        else if (control == g_bdEyebrow || control == g_bdMeta) SetTextColor(dc, C_MUTED);
+        else SetTextColor(dc, C_TEXT);
+        if (control == g_bdTitle || control == g_bdEyebrow || control == g_bdMeta) {
+            return (LRESULT)g_brBg;
+        }
+        return (LRESULT)g_brPanel;
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)wp;
+        SetTextColor(dc, C_TEXT);
+        SetBkColor(dc, C_EDIT);
+        return (LRESULT)g_brEdit;
+    }
+    case WM_NOTIFY: {
+        NMHDR* header = (NMHDR*)lp;
+        if (header->idFrom == 0 && header->code == NM_DBLCLK) {
+            NMITEMACTIVATE* activate = (NMITEMACTIVATE*)lp;
+            if (header->hwndFrom == g_lists[0] && activate->iItem >= 0) {
+                LVITEMW item = {};
+                item.mask = LVIF_PARAM;
+                item.iItem = activate->iItem;
+                if (ListView_GetItem(g_lists[0], &item)) {
+                    ShowDetail(hwnd, (long long)item.lParam);
+                }
+            }
+            return 0;
+        }
+        if (header->hwndFrom == g_lists[0] && header->code == LVN_ITEMCHANGED) {
+            NMLISTVIEW* change = (NMLISTVIEW*)lp;
+            if ((change->uChanged & LVIF_STATE) &&
+                (change->uNewState & LVIS_SELECTED) && change->iItem >= 0) {
+                LVITEMW item = {};
+                item.mask = LVIF_PARAM;
+                item.iItem = change->iItem;
+                if (ListView_GetItem(g_lists[0], &item)) {
+                    LoadBreakdown((long long)item.lParam);
+                }
+            }
+            return 0;
+        }
+        if (header->code == NM_CUSTOMDRAW) {
+            return 0;
+        }
+        if (false) {
+            HWND headerWnd = nullptr;
+            for (HWND list : g_lists) {
+                if (header->hwndFrom == ListView_GetHeader(list)) {
+                    headerWnd = header->hwndFrom;
+                    break;
+                }
+            }
+            if (headerWnd) {
+                NMCUSTOMDRAW* hcd = (NMCUSTOMDRAW*)lp;
+                if (hcd->dwDrawStage == CDDS_PREPAINT) {
+                    return CDRF_NOTIFYITEMDRAW;
+                }
+                if (hcd->dwDrawStage == CDDS_ITEMPREPAINT) {
+                    RECT rc = hcd->rc;
+                    HBRUSH back = CreateSolidBrush(C_PANEL);
+                    FillRect(hcd->hdc, &rc, back);
+                    DeleteObject(back);
+                    HPEN pen = CreatePen(PS_SOLID, 1, C_LINE);
+                    HGDIOBJ oldPen = SelectObject(hcd->hdc, pen);
+                    MoveToEx(hcd->hdc, rc.left, rc.bottom - 1, nullptr);
+                    LineTo(hcd->hdc, rc.right, rc.bottom - 1);
+                    SelectObject(hcd->hdc, oldPen);
+                    DeleteObject(pen);
+                    wchar_t text[256] = {};
+                    HDITEMW hi = {};
+                    hi.mask = HDI_TEXT;
+                    hi.pszText = text;
+                    hi.cchTextMax = _countof(text);
+                    Header_GetItem(headerWnd, (int)hcd->dwItemSpec, &hi);
+                    SetBkMode(hcd->hdc, TRANSPARENT);
+                    SetTextColor(hcd->hdc, C_GOLD);
+                    HGDIOBJ oldFont = SelectObject(hcd->hdc, g_fontBold);
+                    RECT tr = rc;
+                    tr.left += S(8);
+                    DrawTextW(hcd->hdc, text, -1, &tr,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    SelectObject(hcd->hdc, oldFont);
+                    return CDRF_SKIPDEFAULT;
+                }
+            }
+            NMLVCUSTOMDRAW* cd = (NMLVCUSTOMDRAW*)lp;
+            if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+                return CDRF_NOTIFYITEMDRAW;
+            }
+            if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                if (cd->nmcd.uItemState & CDIS_SELECTED) {
+                    cd->clrTextBk = C_SEL;
+                    cd->clrText = C_TEXT;
+                } else {
+                    cd->clrTextBk = (cd->nmcd.dwItemSpec & 1) ? C_ALT : C_GRID;
+                    cd->clrText = C_TEXT;
+                }
+                return CDRF_DODEFAULT;
+            }
+        }
+        return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* info = (MINMAXINFO*)lp;
+        info->ptMinTrackSize.x = S(980);
+        info->ptMinTrackSize.y = S(620);
+        return 0;
+    }
+    case WM_DESTROY:
+        KillTimer(hwnd, TIMER_REFRESH);
+        if (g_db) {
+            sqlite3_close(g_db);
+            g_db = nullptr;
+        }
+        if (g_brBg) DeleteObject(g_brBg);
+        if (g_brPanel) DeleteObject(g_brPanel);
+        if (g_brEdit) DeleteObject(g_brEdit);
+        if (g_fontTitle) DeleteObject(g_fontTitle);
+        if (g_fontBody) DeleteObject(g_fontBody);
+        if (g_fontBold) DeleteObject(g_fontBold);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    g_instance = instance;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    INITCOMMONCONTROLSEX controls = {};
+    controls.dwSize = sizeof(controls);
+    controls.dwICC = ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES;
+    InitCommonControlsEx(&controls);
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = MainProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    wc.hIconSm = wc.hIcon;
+    wc.hbrBackground = CreateSolidBrush(C_BG);
+    wc.lpszClassName = L"DDHNativeMain";
+    RegisterClassExW(&wc);
+
+    HDC screen = GetDC(nullptr);
+    g_dpi = (UINT)GetDeviceCaps(screen, LOGPIXELSX);
+    ReleaseDC(nullptr, screen);
+
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"DDHNativeMain", L"魔兽死亡结算（原生版）",
+        WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, S(1280), S(820),
+        nullptr, nullptr, instance, nullptr);
+    if (!hwnd) return 0;
+    int dark = 0;
+    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+
+    ShowWindow(hwnd, show);
+    UpdateWindow(hwnd);
+
+    MSG msg = {};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return 0;
+}
