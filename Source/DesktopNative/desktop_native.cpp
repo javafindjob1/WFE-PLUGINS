@@ -56,6 +56,10 @@ COLORREF C_GOLD = RGB(0, 120, 212);
 COLORREF C_TEXT = RGB(32, 32, 32);
 COLORREF C_MUTED = RGB(96, 96, 96);
 COLORREF C_SEL = RGB(229, 241, 251);
+// Selected row background of the frozen tables. Matches the Explorer theme's
+// focused-row highlight so the custom-painted frozen half and the scrolling
+// half look identical.
+COLORREF C_ROW_SEL = RGB(204, 232, 255);
 COLORREF C_EDIT = RGB(255, 255, 255);
 
 enum ControlId {
@@ -1463,7 +1467,7 @@ LRESULT CALLBACK ListFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 if (frozen) {
                     // Match selected row backgrounds across the seam so the
                     // boundary stays invisible even on the selected row.
-                    HBRUSH selBrush = CreateSolidBrush(C_SEL);
+                    HBRUSH selBrush = CreateSolidBrush(C_ROW_SEL);
                     for (int item = -1; ;) {
                         item = ListView_GetNextItem(hwnd, item, LVNI_SELECTED);
                         if (item < 0) break;
@@ -4263,6 +4267,111 @@ void OpenLogsFolder() {
     ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+bool IsTablePane(HWND pane) {
+    return pane == g_lists[0] || pane == g_frozen[0] ||
+        pane == g_lists[1] || pane == g_frozen[1];
+}
+
+bool IsEventPane(HWND pane) {
+    return pane == g_lists[1] || pane == g_frozen[1];
+}
+
+// Paint the selected row of a frozen-table pane.
+//
+// The Explorer theme paints its own selection highlight after custom draw
+// (blue in the focused pane, grey in the other), so overriding clrTextBk does
+// not work for the frozen tables: one half would always show the inactive
+// colour. Skipping the default paint and drawing the row here gives both
+// halves the same C_ROW_SEL background no matter where the focus is.
+void DrawSelectedTableRow(NMLVCUSTOMDRAW* draw) {
+    HWND pane = (HWND)draw->nmcd.hdr.hwndFrom;
+    HDC dc = draw->nmcd.hdc;
+    int item = (int)draw->nmcd.dwItemSpec;
+    RECT client = {};
+    GetClientRect(pane, &client);
+    RECT row = {};
+    if (item < 0 || !ListView_GetItemRect(pane, item, &row, LVIR_BOUNDS)) return;
+    RECT fill = row;
+    fill.left = std::max(fill.left, client.left);
+    // LVS_EX_FULLROWSELECT highlights the full row width, including any empty
+    // space right of the last column.
+    fill.right = client.right;
+    fill.top = std::max(fill.top, client.top);
+    fill.bottom = std::min(fill.bottom, client.bottom);
+    if (fill.right > fill.left && fill.bottom > fill.top) {
+        HBRUSH brush = CreateSolidBrush(C_ROW_SEL);
+        FillRect(dc, &fill, brush);
+        DeleteObject(brush);
+    }
+
+    HFONT baseFont = (HFONT)SendMessageW(pane, WM_GETFONT, 0, 0);
+    if (!baseFont) baseFont = g_fontBody;
+    HFONT hotFont = g_fontLink ? g_fontLink : baseFont;
+    HGDIOBJ oldFont = baseFont ? SelectObject(dc, baseFont) : nullptr;
+    int oldBkMode = SetBkMode(dc, TRANSPARENT);
+    COLORREF oldTextColor = SetTextColor(dc, C_TEXT);
+    int columns = Header_GetItemCount(ListView_GetHeader(pane));
+    for (int col = 0; col < columns; ++col) {
+        RECT cell = {};
+        if (col == 0) {
+            if (ListView_GetColumnWidth(pane, 0) <= 0) continue;
+            if (!ListView_GetItemRect(pane, item, &cell, LVIR_LABEL)) continue;
+        } else {
+            cell.left = LVIR_BOUNDS;
+            if (!ListView_GetSubItemRect(pane, item, col, LVIR_BOUNDS, &cell)) {
+                continue;
+            }
+            // Same 6px text inset the control uses for subitem cells.
+            cell.left += S(6);
+            cell.right -= S(2);
+        }
+        if (cell.right <= cell.left) continue;
+        if (cell.right <= client.left || cell.left >= client.right) continue;
+        bool hot = IsEventPane(pane) && pane == g_hotEventList &&
+            item == g_hotEventItem && col == g_hotEventSub;
+        if (baseFont) SelectObject(dc, hot ? hotFont : baseFont);
+        SetTextColor(dc, hot ? C_GOLD : C_TEXT);
+        wchar_t text[512] = {};
+        ListView_GetItemText(pane, item, col, text, _countof(text));
+        DrawTextW(dc, text, -1, &cell,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    SetTextColor(dc, oldTextColor);
+    SetBkMode(dc, oldBkMode);
+    if (oldFont) SelectObject(dc, oldFont);
+}
+
+LRESULT HandleTableCustomDraw(NMLVCUSTOMDRAW* draw) {
+    HWND pane = (HWND)draw->nmcd.hdr.hwndFrom;
+    DWORD stage = draw->nmcd.dwDrawStage;
+    if (stage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+    if (stage == CDDS_ITEMPREPAINT) {
+        int item = (int)draw->nmcd.dwItemSpec;
+        bool selected = item >= 0 &&
+            (ListView_GetItemState(pane, item, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+        if (selected) {
+            DrawSelectedTableRow(draw);
+            return CDRF_SKIPDEFAULT;
+        }
+        // The event table also paints every unselected cell so Ctrl+hot links
+        // keep their underline; the other tables use the theme's default text.
+        return IsEventPane(pane) ? CDRF_NOTIFYSUBITEMDRAW : CDRF_DODEFAULT;
+    }
+    if (stage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
+        bool hot = IsEventPane(pane) && pane == g_hotEventList &&
+            (int)draw->nmcd.dwItemSpec == g_hotEventItem &&
+            draw->iSubItem == g_hotEventSub;
+        // A subitem-level CDRF_NEWFONT also affects every following subitem in
+        // the row, so explicitly restore the normal font and color for non-hot
+        // cells instead of returning DODEFAULT.
+        HFONT font = hot && g_fontLink ? g_fontLink : g_fontBody;
+        if (font) SelectObject(draw->nmcd.hdc, font);
+        draw->clrText = hot ? C_GOLD : C_TEXT;
+        return CDRF_NEWFONT;
+    }
+    return CDRF_DODEFAULT;
+}
+
 LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE:
@@ -4477,28 +4586,9 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (ApplyEventFilterFromRow(pane, hit.iItem, hit.iSubItem)) return 0;
             }
         }
-        if ((header->hwndFrom == g_lists[1] || header->hwndFrom == g_frozen[1]) &&
+        if (IsTablePane((HWND)header->hwndFrom) &&
             header->code == NM_CUSTOMDRAW) {
-            NMLVCUSTOMDRAW* draw = (NMLVCUSTOMDRAW*)lp;
-            if (draw->nmcd.dwDrawStage == CDDS_PREPAINT) {
-                return CDRF_NOTIFYITEMDRAW;
-            }
-            if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-                return CDRF_NOTIFYSUBITEMDRAW;
-            }
-            if (draw->nmcd.dwDrawStage == (CDDS_ITEMPREPAINT | CDDS_SUBITEM)) {
-                bool hot = (HWND)draw->nmcd.hdr.hwndFrom == g_hotEventList &&
-                    (int)draw->nmcd.dwItemSpec == g_hotEventItem &&
-                    draw->iSubItem == g_hotEventSub;
-                // A subitem-level CDRF_NEWFONT also affects every following
-                // subitem in the row, so explicitly restore the normal font
-                // and color for non-hot cells instead of returning DODEFAULT.
-                HFONT font = hot && g_fontLink ? g_fontLink : g_fontBody;
-                if (font) SelectObject(draw->nmcd.hdc, font);
-                draw->clrText = hot ? C_GOLD : C_TEXT;
-                return CDRF_NEWFONT;
-            }
-            return CDRF_DODEFAULT;
+            return HandleTableCustomDraw((NMLVCUSTOMDRAW*)lp);
         }
         if (header->idFrom == 0 && header->code == NM_DBLCLK) {
             NMITEMACTIVATE* activate = (NMITEMACTIVATE*)lp;
