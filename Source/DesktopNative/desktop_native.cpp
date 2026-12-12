@@ -1412,6 +1412,11 @@ void AddColumn(HWND list, int index, const wchar_t* text, int width) {
 LRESULT CALLBACK ListFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR) {
     if (msg == WM_NCPAINT) {
+        // Let the control paint its non-client area first (scrollbars), then
+        // replace the default WS_BORDER with the Win11 light frame. Returning
+        // without the default handling leaves the scrollbars unpainted, so the
+        // table shows blank scrollbar strips until the user scrolls.
+        LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
         HDC dc = GetWindowDC(hwnd);
         if (dc) {
             RECT rc;
@@ -1423,7 +1428,7 @@ LRESULT CALLBACK ListFrameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             ReleaseDC(hwnd, dc);
         }
         (void)wp;
-        return 0;
+        return result;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
