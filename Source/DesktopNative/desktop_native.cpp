@@ -920,35 +920,43 @@ bool LoadSettlements(const std::wstring& session, const std::wstring& query,
 
 bool LoadEvents(const std::wstring& session, const std::wstring& query,
     int page, std::vector<EventRow>& rows, int& total) {
-    const char* countSql =
-        "SELECT COUNT(*) FROM game_events WHERE session_id=?1 AND "
-        "(?2='' OR instr(lower(victim_name),lower(?2))>0 "
-        "OR instr(lower(victim_code),lower(?2))>0 "
-        "OR instr(lower(source_name),lower(?2))>0 "
-        "OR instr(lower(source_code),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',victim)),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0);";
-    total = CountQuery(countSql, session, query);
-    int maxPage = total <= 0 ? 0 : (total - 1) / 500;
-    if (page > maxPage) page = maxPage;
-    if (page < 0) page = 0;
-    g_eventPage = page;
-
-    const char* sql =
-        "SELECT seq,wall_ms,victim,victim_code,victim_name,victim_owner,"
-        "source,source_code,source_name,source_owner,amount,engine,final,actual,"
-        "hp_before,hp_after,hp_valid,attack_type,damage_mask,is_physical,flag,depth,"
-        "final_flags,unit_flags FROM game_events "
+    // The display resolves titles from the unit snapshot, so the search must
+    // match game_units name/title as well as the stored event names.
+    const char* where =
         "WHERE session_id=?1 AND "
         "(?2='' OR instr(lower(COALESCE(victim_name,'')),lower(?2))>0 "
         "OR instr(lower(COALESCE(victim_code,'')),lower(?2))>0 "
         "OR instr(lower(COALESCE(source_name,'')),lower(?2))>0 "
         "OR instr(lower(COALESCE(source_code,'')),lower(?2))>0 "
         "OR instr(lower(printf('0x%08X',victim)),lower(?2))>0 "
-        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0) "
+        "OR instr(lower(printf('0x%08X',source)),lower(?2))>0 "
+        "OR EXISTS(SELECT 1 FROM game_units u "
+        "          WHERE u.session_id=game_events.session_id "
+        "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(game_events.victim_code,'')) "
+        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
+        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0 "
+        "              OR instr(lower(COALESCE(u.title,'') || ' ' || COALESCE(u.name,'')),lower(?2))>0)) "
+        "OR EXISTS(SELECT 1 FROM game_units u "
+        "          WHERE u.session_id=game_events.session_id "
+        "            AND lower(COALESCE(u.type_code,''))=lower(COALESCE(game_events.source_code,'')) "
+        "            AND (instr(lower(COALESCE(u.name,'')),lower(?2))>0 "
+        "              OR instr(lower(COALESCE(u.title,'')),lower(?2))>0 "
+        "              OR instr(lower(COALESCE(u.title,'') || ' ' || COALESCE(u.name,'')),lower(?2))>0))) ";
+    std::string countSql = std::string("SELECT COUNT(*) FROM game_events ") + where + ";";
+    total = CountQuery(countSql.c_str(), session, query);
+    int maxPage = total <= 0 ? 0 : (total - 1) / 500;
+    if (page > maxPage) page = maxPage;
+    if (page < 0) page = 0;
+    g_eventPage = page;
+
+    std::string sql =
+        std::string("SELECT seq,wall_ms,victim,victim_code,victim_name,victim_owner,") +
+        "source,source_code,source_name,source_owner,amount,engine,final,actual," +
+        "hp_before,hp_after,hp_valid,attack_type,damage_mask,is_physical,flag,depth," +
+        "final_flags,unit_flags FROM game_events " + where +
         "ORDER BY wall_ms DESC,seq DESC LIMIT 500 OFFSET ?3;";
     sqlite3_stmt* stmt = nullptr;
-    if (!Prepare(sql, &stmt)) return false;
+    if (!Prepare(sql.c_str(), &stmt)) return false;
     BindText(stmt, 1, session);
     BindText(stmt, 2, query);
     sqlite3_bind_int(stmt, 3, page * 500);
