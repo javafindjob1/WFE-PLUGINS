@@ -2262,52 +2262,27 @@ void Layout() {
     int pagerY = (g_tab == 0 ? breakdownY : bottom) - S(36);
     int listH = std::max(10, pagerY - listY - S(4));
 
-    // Frozen first-two-column panes. The right pane is moved first so its
-    // horizontal scrollbar state is known; the frozen pane is shortened by
-    // that scrollbar height so both panes expose the same number of rows.
-    int hbarH = GetSystemMetrics(SM_CYHSCROLL);
+    // Frozen first-two-column panes. Horizontal scrolling has no visible
+    // scrollbar; it stays available through Shift+wheel.
     for (int tab = 0; tab < 2; ++tab) {
         HWND right = g_lists[tab];
         HWND frozen = g_frozen[tab];
         if (!right || !frozen) continue;
         int frozenW = FrozenPaneWidth(frozen);
-        int columns = std::max(0, frozenW - 2);
         int rightX = listX + frozenW - 1;
         int rightW = std::max(10, listW - frozenW + 1);
-        int contentH = listH;
-        MoveWindow(right, rightX, listY, rightW, contentH, TRUE);
+        MoveWindow(right, rightX, listY, rightW, listH, TRUE);
         ShowScrollBar(right, SB_HORZ, FALSE);
         int rows = ListView_GetItemCount(right);
         int perPage = ListView_GetCountPerPage(right);
         if (rows > 0 && perPage > 0) {
             ShowScrollBar(right, SB_VERT, rows > perPage);
         }
-        bool needH = ListNeedsHScroll(right);
-        if (needH) {
-            contentH = std::max(10, listH - hbarH);
-            MoveWindow(right, rightX, listY, rightW, contentH, TRUE);
-            ShowScrollBar(right, SB_HORZ, FALSE);
-        }
-        rows = ListView_GetItemCount(right);
-        perPage = ListView_GetCountPerPage(right);
-        if (rows > 0 && perPage > 0) {
-            ShowScrollBar(right, SB_VERT, rows > perPage);
-        }
-        bool needH2 = ListNeedsHScroll(right);
-        if (needH2 != needH) {
-            needH = needH2;
-            contentH = std::max(10, listH - (needH ? hbarH : 0));
-            MoveWindow(right, rightX, listY, rightW, contentH, TRUE);
-            ShowScrollBar(right, SB_HORZ, FALSE);
-        }
-        MoveWindow(frozen, listX, listY, frozenW, contentH, TRUE);
+        MoveWindow(frozen, listX, listY, frozenW, listH, TRUE);
         ShowScrollBar(frozen, SB_VERT, FALSE);
         ShowScrollBar(frozen, SB_HORZ, FALSE);
         if (g_hbar[tab]) {
-            MoveWindow(g_hbar[tab], listX, listY + listH - hbarH,
-                listW, hbarH, TRUE);
-            ShowWindow(g_hbar[tab],
-                (g_tab == tab && needH) ? SW_SHOW : SW_HIDE);
+            ShowWindow(g_hbar[tab], SW_HIDE);
             SetPaneHScroll(tab, g_paneScrollX[tab]);
         }
         if (g_seam[tab]) {
