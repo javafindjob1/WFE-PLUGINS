@@ -29,6 +29,7 @@
 #include <vector>
 #include <algorithm>
 #include <map>
+#include <filesystem>
 
 #include "sqlite3.h"
 
@@ -159,6 +160,7 @@ HWND g_setMap = nullptr;
 HWND g_setHook = nullptr;
 HWND g_setProbe = nullptr;
 HWND g_setHk[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+std::wstring g_hotkeyBackup[5];
 HWND g_bdTitle = nullptr;
 HWND g_bdMeta = nullptr;
 HWND g_bdList = nullptr;
@@ -507,10 +509,159 @@ std::wstring DbPath() {
     return std::wstring(root) + L"\\War3DeathSettlement\\ddh\\ddh-events.db";
 }
 
+// Same schema as Source/Native/ddh_sqlite.inc, so a DB created by the viewer
+// can be written by WFE/ddh afterwards.
+const char* kDbSchema =
+    // No WAL here: keep the freshly created schema inside the .db file. ddh
+    // switches the database to WAL when it opens the file for writing.
+    "PRAGMA synchronous=NORMAL;"
+    "CREATE TABLE IF NOT EXISTS game_events("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "session_id TEXT NOT NULL,"
+    "seq INTEGER NOT NULL,"
+    "wall_ms INTEGER NOT NULL,"
+    "tick_ms INTEGER NOT NULL,"
+    "victim INTEGER NOT NULL,"
+    "victim_code TEXT NOT NULL,"
+    "victim_name TEXT NOT NULL,"
+    "victim_owner INTEGER NOT NULL,"
+    "source INTEGER NOT NULL,"
+    "source_code TEXT NOT NULL,"
+    "source_name TEXT NOT NULL,"
+    "source_owner INTEGER NOT NULL,"
+    "amount REAL NOT NULL,"
+    "engine REAL NOT NULL,"
+    "final REAL NOT NULL,"
+    "actual REAL NOT NULL,"
+    "hp_before REAL NOT NULL,"
+    "hp_after REAL NOT NULL,"
+    "hp_valid INTEGER NOT NULL,"
+    "attack_type INTEGER NOT NULL,"
+    "damage_mask INTEGER NOT NULL,"
+    "is_physical INTEGER NOT NULL,"
+    "flag INTEGER NOT NULL,"
+    "depth INTEGER NOT NULL,"
+    "final_flags INTEGER NOT NULL,"
+    "unit_flags INTEGER NOT NULL,"
+    "UNIQUE(session_id,seq)"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_game_events_victim ON game_events(victim);"
+    "CREATE TABLE IF NOT EXISTS game_settlements("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "session_id TEXT NOT NULL,"
+    "seq INTEGER NOT NULL,"
+    "wall_ms INTEGER NOT NULL,"
+    "victim INTEGER NOT NULL,"
+    "victim_code TEXT NOT NULL,"
+    "victim_name TEXT NOT NULL,"
+    "victim_owner INTEGER NOT NULL,"
+    "total_damage REAL NOT NULL,"
+    "hits INTEGER NOT NULL,"
+    "max_hit REAL NOT NULL,"
+    "fatal_source INTEGER NOT NULL,"
+    "fatal_source_code TEXT NOT NULL,"
+    "fatal_source_name TEXT NOT NULL,"
+    "fatal_damage REAL NOT NULL,"
+    "first_tick INTEGER NOT NULL,"
+    "last_tick INTEGER NOT NULL,"
+    "UNIQUE(session_id,seq)"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_game_settlements_session_wall "
+    "ON game_settlements(session_id,wall_ms DESC,seq DESC);"
+    "CREATE TABLE IF NOT EXISTS game_units("
+    "session_id TEXT NOT NULL,"
+    "addr INTEGER NOT NULL,"
+    "type_code TEXT NOT NULL,"
+    "name TEXT NOT NULL,"
+    "title TEXT NOT NULL,"
+    "owner_slot INTEGER NOT NULL,"
+    "attack_range REAL NOT NULL,"
+    "damage_min REAL NOT NULL,"
+    "damage_max REAL NOT NULL,"
+    "attack_interval REAL NOT NULL,"
+    "armor REAL NOT NULL,"
+    "move_speed REAL NOT NULL,"
+    "sight_day REAL NOT NULL,"
+    "sight_night REAL NOT NULL,"
+    "acquire_range REAL NOT NULL,"
+    "strength REAL NOT NULL,"
+    "agility REAL NOT NULL,"
+    "intelligence REAL NOT NULL,"
+    "hero INTEGER NOT NULL,"
+    "illusion INTEGER NOT NULL,"
+    "dead INTEGER NOT NULL,"
+    "locust INTEGER NOT NULL,"
+    "attack_speed REAL NOT NULL,"
+    "PRIMARY KEY(session_id,addr)"
+    ");"
+    "DELETE FROM game_units WHERE rowid NOT IN ("
+    "SELECT MAX(rowid) FROM game_units "
+    "GROUP BY session_id, type_code COLLATE NOCASE, illusion"
+    ");"
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_game_units_identity "
+    "ON game_units(session_id, type_code COLLATE NOCASE, illusion);"
+    "CREATE TABLE IF NOT EXISTS game_sessions("
+    "session_id TEXT PRIMARY KEY,"
+    "ctx INTEGER NOT NULL,"
+    "game_state INTEGER NOT NULL,"
+    "map_name TEXT NOT NULL,"
+    "started_ms INTEGER NOT NULL,"
+    "updated_ms INTEGER NOT NULL"
+    ");"
+    "CREATE TABLE IF NOT EXISTS app_settings("
+    "key TEXT PRIMARY KEY,"
+    "value TEXT NOT NULL"
+    ");"
+    "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ingame_death_summary','1');"
+    "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language','CN');"
+    "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_en','0');"
+    "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_id','0');"
+    "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_skin','ember');"
+    "PRAGMA user_version=8;";
+
+bool CreateDbFile(const std::wstring& path) {
+    size_t slash = path.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+        std::error_code ec;
+        std::filesystem::create_directories(path.substr(0, slash), ec);
+        if (ec) return false;
+    }
+    sqlite3* db = nullptr;
+    std::string utf8 = ToU8(path);
+    if (sqlite3_open_v2(utf8.c_str(), &db,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX,
+        nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return false;
+    }
+    sqlite3_busy_timeout(db, 1000);
+    char* error = nullptr;
+    int rc = sqlite3_exec(db, kDbSchema, nullptr, nullptr, &error);
+    if (error) sqlite3_free(error);
+    sqlite3_close(db);
+    return rc == SQLITE_OK;
+}
+
+bool HasDbSchema(sqlite3* db) {
+    sqlite3_stmt* stmt = nullptr;
+    bool found = false;
+    if (sqlite3_prepare_v2(db,
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='game_sessions';",
+        -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            found = sqlite3_column_int(stmt, 0) > 0;
+        }
+        sqlite3_finalize(stmt);
+    }
+    return found;
+}
+
 bool OpenDb() {
     if (g_db) return true;
     std::wstring path = DbPath();
-    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (path.empty()) return false;
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        !CreateDbFile(path)) {
         return false;
     }
     std::string utf8 = ToU8(path);
@@ -521,6 +672,18 @@ bool OpenDb() {
         return false;
     }
     sqlite3_busy_timeout(g_db, 1000);
+    if (!HasDbSchema(g_db)) {
+        sqlite3_close(g_db);
+        g_db = nullptr;
+        if (!CreateDbFile(path)) return false;
+        if (sqlite3_open_v2(utf8.c_str(), &g_db,
+            SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+            if (g_db) sqlite3_close(g_db);
+            g_db = nullptr;
+            return false;
+        }
+        sqlite3_busy_timeout(g_db, 1000);
+    }
     return true;
 }
 
@@ -1829,7 +1992,7 @@ void RefreshAll(HWND hwnd) {
     SetWindowTextW(g_status, L"正在读取 SQLite…");
 
     if (!OpenDb()) {
-        SetWindowTextW(g_status, L"打不开 ddh-events.db，请先让 WFE 写入数据。");
+        SetWindowTextW(g_status, L"无法打开或创建 ddh-events.db。");
         UpdateStatusBar();
         g_busy = false;
         return;
@@ -2540,6 +2703,108 @@ void ToggleSettingsDrawer() {
     SetFocus(g_settingsDrawer);
 }
 
+bool IsHotkeyModifier(UINT vk) {
+    switch (vk) {
+    case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
+    case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+    case VK_MENU: case VK_LMENU: case VK_RMENU:
+    case VK_LWIN: case VK_RWIN:
+        return true;
+    }
+    return false;
+}
+
+// Names accepted by DdhParseHotkey in Source/Native/ddh.cpp.
+std::wstring HotkeyNameFromVk(UINT vk) {
+    if (vk >= 'A' && vk <= 'Z') return std::wstring(1, (wchar_t)towlower(vk));
+    if (vk >= '0' && vk <= '9') return std::wstring(1, (wchar_t)vk);
+    if (vk >= VK_F1 && vk <= VK_F24)
+        return L"f" + std::to_wstring(vk - VK_F1 + 1);
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9)
+        return L"numpad" + std::to_wstring(vk - VK_NUMPAD0);
+    switch (vk) {
+    case VK_OEM_3: return L"~";
+    case VK_OEM_MINUS: return L"-";
+    case VK_OEM_PLUS: return L"=";
+    case VK_OEM_4: return L"[";
+    case VK_OEM_6: return L"]";
+    case VK_OEM_1: return L";";
+    case VK_OEM_7: return L"'";
+    case VK_OEM_COMMA: return L",";
+    case VK_OEM_PERIOD: return L".";
+    case VK_OEM_2: return L"/";
+    case VK_OEM_5: return L"\\";
+    case VK_SPACE: return L"space";
+    case VK_TAB: return L"tab";
+    case VK_BACK: return L"backspace";
+    case VK_INSERT: return L"insert";
+    case VK_DELETE: return L"delete";
+    case VK_HOME: return L"home";
+    case VK_END: return L"end";
+    case VK_PRIOR: return L"pageup";
+    case VK_NEXT: return L"pagedown";
+    case VK_LEFT: return L"left";
+    case VK_RIGHT: return L"right";
+    case VK_UP: return L"up";
+    case VK_DOWN: return L"down";
+    case VK_ADD: return L"numpadadd";
+    case VK_SUBTRACT: return L"numpadsubtract";
+    case VK_MULTIPLY: return L"numpadmultiply";
+    case VK_DIVIDE: return L"numpaddivide";
+    }
+    return L"";
+}
+
+// Click a hotkey field and press the combination; Esc restores the old value.
+LRESULT CALLBACK HotkeyEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR refData) {
+    int index = (int)refData;
+    switch (msg) {
+    case WM_SETFOCUS: {
+        wchar_t text[128] = {};
+        GetWindowTextW(hwnd, text, _countof(text));
+        if (index >= 0 && index < 5) g_hotkeyBackup[index] = text;
+        SendMessageW(hwnd, EM_SETSEL, 0, -1);
+        break;
+    }
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN: {
+        UINT vk = (UINT)wp;
+        if (IsHotkeyModifier(vk)) return 0;
+        if (vk == VK_ESCAPE) {
+            if (index >= 0 && index < 5) {
+                SetWindowTextW(hwnd, g_hotkeyBackup[index].c_str());
+            }
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        std::wstring key = HotkeyNameFromVk(vk);
+        if (key.empty()) {
+            MessageBeep(MB_ICONWARNING);
+            return 0;
+        }
+        std::wstring text;
+        if (GetKeyState(VK_CONTROL) & 0x8000) text += L"ctrl+";
+        if (GetKeyState(VK_MENU) & 0x8000) text += L"alt+";
+        if (GetKeyState(VK_SHIFT) & 0x8000) text += L"shift+";
+        if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
+            text += L"win+";
+        }
+        text += key;
+        SetWindowTextW(hwnd, text.c_str());
+        SendMessageW(hwnd, EM_SETSEL, 0, -1);
+        return 0;
+    }
+    case WM_CHAR:
+    case WM_SYSCHAR:
+        return 0;
+    case WM_SYSKEYUP:
+        if (wp == VK_MENU) return 0;
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -2605,6 +2870,7 @@ LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 x + S(16), y + S(24) + i * S(28), S(140), S(20), 0);
             g_setHk[i] = add(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER,
                 x + S(160), y + S(22) + i * S(28), S(200), S(22), ID_SET_HK_TILDE + i);
+            SetWindowSubclass(g_setHk[i], HotkeyEditProc, (UINT_PTR)i, 0);
         }
         y += S(186);
 
