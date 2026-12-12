@@ -25,6 +25,8 @@
 #include <stdio.h>
 #include <time.h>
 #include <cwctype>
+#include <cwchar>
+#include <initializer_list>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -32,6 +34,7 @@
 #include <filesystem>
 
 #include "sqlite3.h"
+#include "native_i18n.h"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "uxtheme.lib")
@@ -143,6 +146,11 @@ bool g_histOpen = false;
 HWND g_histDrawer = nullptr;
 HWND g_histList = nullptr;
 HWND g_settingsDrawer = nullptr;
+struct SettingsTextBinding {
+    HWND wnd;
+    const wchar_t* key;
+};
+std::vector<SettingsTextBinding> g_settingsBindings;
 HWND g_setLang = nullptr;
 HWND g_setSkin = nullptr;
 HWND g_setSummary = nullptr;
@@ -289,6 +297,50 @@ std::vector<UnitRow> g_unitView;
 std::vector<HistoryRec> g_historyRows;
 std::vector<DetailRow> g_breakdown;
 long long g_breakdownSeq = -1;
+
+const wchar_t* kLanguageCodes[9] = {
+    L"CN", L"EN", L"RU", L"SE", L"DE", L"VN", L"KR", L"ES", L"PT"
+};
+int g_lang = 0;
+
+const NativeMessage* FindMessage(const wchar_t* key) {
+    static std::map<std::wstring, const NativeMessage*> index;
+    if (index.empty()) {
+        for (const NativeMessage& msg : kNativeMessages) index[msg.key] = &msg;
+    }
+    auto it = index.find(key);
+    return it == index.end() ? nullptr : it->second;
+}
+
+std::wstring Tr(const wchar_t* key) {
+    const NativeMessage* msg = FindMessage(key);
+    if (!msg) return key ? key : L"";
+    int lang = (g_lang >= 0 && g_lang < 9) ? g_lang : 0;
+    const wchar_t* text = msg->text[lang];
+    if (!text || !*text) text = msg->text[0];
+    return text ? text : L"";
+}
+
+std::wstring Trf(const wchar_t* key,
+    std::initializer_list<std::pair<const wchar_t*, std::wstring>> args) {
+    std::wstring text = Tr(key);
+    for (const auto& arg : args) {
+        std::wstring token = L"{" + std::wstring(arg.first) + L"}";
+        size_t pos = 0;
+        while ((pos = text.find(token, pos)) != std::wstring::npos) {
+            text.replace(pos, token.size(), arg.second);
+            pos += arg.second.size();
+        }
+    }
+    return text;
+}
+
+int LanguageIndexFromCode(const std::wstring& code) {
+    for (int i = 0; i < 9; ++i) {
+        if (_wcsicmp(code.c_str(), kLanguageCodes[i]) == 0) return i;
+    }
+    return 0;
+}
 
 int S(int value) {
     return MulDiv(value, (int)g_dpi, 96);
@@ -497,7 +549,10 @@ std::wstring DamageTypeText(int damageType, unsigned mask) {
     if (damageType < 0) return L"?";
     bool single = mask != 0 && (mask & (mask - 1)) == 0;
     if (single) return Fmt(L"%d", damageType);
-    return Fmt(L"%d(多类型0x%X)", damageType, mask);
+    return Trf(L"common.multiType", {
+        { L"damageType", Fmt(L"%d", damageType) },
+        { L"mask", Fmt(L"%X", mask) },
+    });
 }
 
 std::wstring DbPath() {
@@ -1195,6 +1250,134 @@ void StyleList(HWND list) {
     ListView_SetImageList(list, imageList, LVSIL_SMALL);
 }
 
+struct NativeColumn {
+    const wchar_t* key;
+    int width;
+};
+
+const NativeColumn kSettlementColumns[] = {
+    { L"columns.time", 110 },
+    { L"columns.victim", 180 },
+    { L"columns.typeCode", 80 },
+    { L"columns.instanceId", 100 },
+    { L"columns.player", 78 },
+    { L"columns.result", 62 },
+    { L"columns.instance", 52 },
+    { L"columns.hits", 58 },
+    { L"columns.totalDamage", 92 },
+    { L"columns.maxHit", 92 },
+    { L"columns.worstSecond", 92 },
+    { L"columns.dps", 82 },
+    { L"columns.aliveSeconds", 70 },
+    { L"columns.combatSeconds", 70 },
+};
+
+const NativeColumn kEventColumns[] = {
+    { L"columns.time", 110 },
+    { L"columns.victim", 180 },
+    { L"columns.source", 180 },
+    { L"columns.attackComposition", 230 },
+    { L"columns.depth", 46 },
+    { L"columns.rawDamage", 84 },
+    { L"columns.engineDamage", 84 },
+    { L"columns.mapDamage", 84 },
+    { L"columns.netDamage", 84 },
+    { L"columns.multiplier", 64 },
+    { L"columns.healthTransition", 160 },
+    { L"columns.instanceId", 104 },
+    { L"columns.victimPlayer", 82 },
+    { L"columns.instanceId", 104 },
+    { L"columns.sourcePlayer", 82 },
+};
+
+const NativeColumn kUnitColumns[] = {
+    { L"columns.typeCode", 92 },
+    { L"columns.unitIdentity", 210 },
+    { L"columns.damageMin", 90 },
+    { L"columns.damageMax", 90 },
+    { L"columns.attackRange", 80 },
+    { L"columns.armor", 60 },
+    { L"columns.attackSpeed", 80 },
+    { L"columns.attackInterval", 80 },
+    { L"columns.attackFrequency", 80 },
+    { L"columns.locust", 54 },
+    { L"columns.illusion", 54 },
+    { L"columns.player", 72 },
+    { L"columns.address", 100 },
+};
+
+const NativeColumn kBreakdownColumns[] = {
+    { L"columns.source", 220 },
+    { L"columns.isAttack", 80 },
+    { L"columns.isRanged", 80 },
+    { L"columns.attackType", 90 },
+    { L"columns.damageType", 90 },
+    { L"columns.count", 60 },
+    { L"columns.rawDamage", 90 },
+    { L"columns.engineDamage", 90 },
+    { L"columns.mapDamage", 90 },
+    { L"columns.netDamage", 90 },
+    { L"columns.percent", 70 },
+};
+
+const NativeColumn kDetailColumns[] = {
+    { L"columns.source", 220 },
+    { L"columns.count", 60 },
+    { L"columns.rawDamage", 90 },
+    { L"columns.engineDamage", 90 },
+    { L"columns.netDamage", 90 },
+    { L"columns.percent", 70 },
+};
+
+const NativeColumn kHistoryColumns[] = {
+    { L"columns.time", 110 },
+    { L"native.map", 260 },
+    { L"native.deathsCount", 64 },
+    { L"native.eventsCount", 64 },
+};
+
+template <size_t N>
+void AddColumns(HWND list, const NativeColumn (&columns)[N]) {
+    for (size_t i = 0; i < N; ++i) {
+        AddColumn(list, (int)i, Tr(columns[i].key).c_str(), columns[i].width);
+    }
+}
+
+template <size_t N>
+void UpdateColumns(HWND list, const NativeColumn (&columns)[N]) {
+    if (!list) return;
+    HDC dc = GetDC(list);
+    HFONT font = g_fontBold ? g_fontBold : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HGDIOBJ oldFont = dc ? SelectObject(dc, font) : nullptr;
+    for (size_t i = 0; i < N; ++i) {
+        std::wstring text = Tr(columns[i].key);
+        int width = S(columns[i].width);
+        if (dc && !text.empty()) {
+            SIZE size = {};
+            if (GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &size)) {
+                width = std::max(width, (int)size.cx + S(18));
+            }
+        }
+        LVCOLUMNW column = {};
+        column.mask = LVCF_TEXT | LVCF_WIDTH;
+        column.pszText = (LPWSTR)text.c_str();
+        column.cx = width;
+        ListView_SetColumn(list, (int)i, &column);
+    }
+    if (dc) {
+        SelectObject(dc, oldFont);
+        ReleaseDC(list, dc);
+    }
+}
+
+void UpdateColumnTexts() {
+    UpdateColumns(g_lists[0], kSettlementColumns);
+    UpdateColumns(g_lists[1], kEventColumns);
+    UpdateColumns(g_lists[2], kUnitColumns);
+    UpdateColumns(g_bdList, kBreakdownColumns);
+    UpdateColumns(g_histList, kHistoryColumns);
+}
+
 
 void RecolorLists();
 void RefreshListHeader(HWND list);
@@ -1277,50 +1460,9 @@ void RefreshListHeader(HWND list) {
 }
 
 void CreateListColumns() {
-    AddColumn(g_lists[0], 0, L"时间", 110);
-    AddColumn(g_lists[0], 1, L"触发单位", 180);
-    AddColumn(g_lists[0], 2, L"类型码", 80);
-    AddColumn(g_lists[0], 3, L"实例ID", 100);
-    AddColumn(g_lists[0], 4, L"玩家", 78);
-    AddColumn(g_lists[0], 5, L"结局", 62);
-    AddColumn(g_lists[0], 6, L"实例", 52);
-    AddColumn(g_lists[0], 7, L"受击", 58);
-    AddColumn(g_lists[0], 8, L"总伤害", 92);
-    AddColumn(g_lists[0], 9, L"最大单次", 92);
-    AddColumn(g_lists[0], 10, L"最惨1秒", 92);
-    AddColumn(g_lists[0], 11, L"秒伤", 82);
-    AddColumn(g_lists[0], 12, L"存活s", 70);
-    AddColumn(g_lists[0], 13, L"战斗s", 70);
-
-    AddColumn(g_lists[1], 0, L"时间", 110);
-    AddColumn(g_lists[1], 1, L"触发单位", 180);
-    AddColumn(g_lists[1], 2, L"伤害来源", 180);
-    AddColumn(g_lists[1], 3, L"攻击 / 远程 / 攻击类型 / 伤害类型", 230);
-    AddColumn(g_lists[1], 4, L"层", 46);
-    AddColumn(g_lists[1], 5, L"原始伤害", 84);
-    AddColumn(g_lists[1], 6, L"引擎伤害", 84);
-    AddColumn(g_lists[1], 7, L"地图伤害", 84);
-    AddColumn(g_lists[1], 8, L"净掉血", 84);
-    AddColumn(g_lists[1], 9, L"倍数", 64);
-    AddColumn(g_lists[1], 10, L"本层前血→后血", 160);
-    AddColumn(g_lists[1], 11, L"实例ID", 104);
-    AddColumn(g_lists[1], 12, L"触发玩家", 82);
-    AddColumn(g_lists[1], 13, L"实例ID", 104);
-    AddColumn(g_lists[1], 14, L"来源玩家", 82);
-
-    AddColumn(g_lists[2], 0, L"类型码", 92);
-    AddColumn(g_lists[2], 1, L"单位名称（称谓）", 210);
-    AddColumn(g_lists[2], 2, L"最小攻击力", 90);
-    AddColumn(g_lists[2], 3, L"最大攻击力", 90);
-    AddColumn(g_lists[2], 4, L"攻击范围", 80);
-    AddColumn(g_lists[2], 5, L"护甲", 60);
-    AddColumn(g_lists[2], 6, L"攻击速度", 80);
-    AddColumn(g_lists[2], 7, L"攻击间隔", 80);
-    AddColumn(g_lists[2], 8, L"攻击频率", 80);
-    AddColumn(g_lists[2], 9, L"蝗虫", 54);
-    AddColumn(g_lists[2], 10, L"镜像", 54);
-    AddColumn(g_lists[2], 11, L"玩家", 72);
-    AddColumn(g_lists[2], 12, L"地址", 100);
+    AddColumns(g_lists[0], kSettlementColumns);
+    AddColumns(g_lists[1], kEventColumns);
+    AddColumns(g_lists[2], kUnitColumns);
 }
 
 LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
@@ -1408,9 +1550,9 @@ LRESULT CALLBACK SearchHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void CreateControls(HWND parent) {
-    g_title = CreateLabel(parent, L"魔兽死亡结算");
+    g_title = CreateLabel(parent, Tr(L"app.title").c_str());
     g_brandSub = CreateLabel(parent, L"WAR3 DEATH SETTLEMENT · v2.3.0");
-    g_status = CreateLabel(parent, L"正在读取 SQLite…");
+    g_status = CreateLabel(parent, Tr(L"server.readingDatabase").c_str());
     g_meta = CreateLabel(parent, L"");
     ShowWindow(g_status, SW_HIDE);
     ShowWindow(g_meta, SW_HIDE);
@@ -1429,7 +1571,8 @@ void CreateControls(HWND parent) {
     g_search = CreateWindowExW(0, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
         0, 0, 0, 0, g_searchHost, (HMENU)(INT_PTR)ID_SEARCH, g_instance, nullptr);
-    SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"搜索单位 / 类型码 / 地址，回车应用");
+    std::wstring searchCue = Tr(L"native.searchCue");
+    SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)searchCue.c_str());
     SetWindowSubclass(g_search, SearchProc, 0, 0);
 
     g_refresh = CreateOwnerButton(parent, ID_REFRESH, L"刷新");
@@ -1442,17 +1585,17 @@ void CreateControls(HWND parent) {
     ShowWindow(g_history, SW_HIDE);
     ShowWindow(g_live, SW_HIDE);
 
-    g_topHistory = CreateOwnerButton(parent, ID_TOP_HISTORY, L"历史");
-    g_topLog = CreateOwnerButton(parent, ID_TOP_LOG, L"日志");
-    g_topSettings = CreateOwnerButton(parent, ID_TOP_SETTINGS, L"设置");
+    g_topHistory = CreateOwnerButton(parent, ID_TOP_HISTORY, Tr(L"actions.history").c_str());
+    g_topLog = CreateOwnerButton(parent, ID_TOP_LOG, Tr(L"actions.logs").c_str());
+    g_topSettings = CreateOwnerButton(parent, ID_TOP_SETTINGS, Tr(L"actions.settings").c_str());
     g_winMin = CreateOwnerButton(parent, ID_WIN_MIN, L"—");
     g_winMax = CreateOwnerButton(parent, ID_WIN_MAX, L"□");
     g_winClose = CreateOwnerButton(parent, ID_WIN_CLOSE, L"×");
     g_statusBar = CreateLabel(parent, L"", SS_LEFT | SS_NOPREFIX);
 
-    g_nav[0] = CreateOwnerButton(parent, ID_NAV_SETTLE, L"死亡结算");
-    g_nav[1] = CreateOwnerButton(parent, ID_NAV_EVENT, L"伤害事件");
-    g_nav[2] = CreateOwnerButton(parent, ID_NAV_UNIT, L"战场单位");
+    g_nav[0] = CreateOwnerButton(parent, ID_NAV_SETTLE, Tr(L"tabs.deaths").c_str());
+    g_nav[1] = CreateOwnerButton(parent, ID_NAV_EVENT, Tr(L"tabs.events").c_str());
+    g_nav[2] = CreateOwnerButton(parent, ID_NAV_UNIT, Tr(L"tabs.units").c_str());
 
     for (int i = 0; i < 3; ++i) {
         g_lists[i] = CreateWindowExW(0, WC_LISTVIEW, L"",
@@ -1465,33 +1608,24 @@ void CreateControls(HWND parent) {
     for (HWND list : g_lists) RefreshListHeader(list);
     ShowWindow(g_lists[1], SW_HIDE);
 
-    g_bdTitle = CreateLabel(parent, L"伤害构成");
+    g_bdTitle = CreateLabel(parent, Tr(L"breakdown.title").c_str());
     g_bdMeta = CreateLabel(parent, L"");
     g_bdList = CreateWindowExW(0, WC_LISTVIEW, L"",
         WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL |
         LVS_SHOWSELALWAYS | WS_BORDER,
         0, 0, 0, 0, parent, nullptr, g_instance, nullptr);
     StyleList(g_bdList);
-    AddColumn(g_bdList, 0, L"伤害来源", 220);
-    AddColumn(g_bdList, 1, L"是否攻击", 80);
-    AddColumn(g_bdList, 2, L"是否远程", 80);
-    AddColumn(g_bdList, 3, L"攻击类型", 90);
-    AddColumn(g_bdList, 4, L"伤害类型", 90);
-    AddColumn(g_bdList, 5, L"笔数", 60);
-    AddColumn(g_bdList, 6, L"原始伤害", 90);
-    AddColumn(g_bdList, 7, L"引擎伤害", 90);
-    AddColumn(g_bdList, 8, L"地图伤害", 90);
-    AddColumn(g_bdList, 9, L"净掉血", 90);
-    AddColumn(g_bdList, 10, L"占比", 70);
+    AddColumns(g_bdList, kBreakdownColumns);
     RefreshListHeader(g_bdList);
     ShowWindow(g_lists[2], SW_HIDE);
 
     g_pageLabel = CreateLabel(parent, L"", SS_LEFT | SS_NOPREFIX);
-    g_prev = CreateOwnerButton(parent, ID_PREV, L"上一页");
-    g_next = CreateOwnerButton(parent, ID_NEXT, L"下一页");
+    g_prev = CreateOwnerButton(parent, ID_PREV, Tr(L"paging.previous").c_str());
+    g_next = CreateOwnerButton(parent, ID_NEXT, Tr(L"paging.next").c_str());
 
     RecreateFonts();
     ApplyFonts();
+    UpdateColumnTexts();
 
     WNDCLASSEXW drawerClass = {};
     drawerClass.cbSize = sizeof(drawerClass);
@@ -1501,7 +1635,8 @@ void CreateControls(HWND parent) {
     drawerClass.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     drawerClass.lpszClassName = L"DDHHistoryDrawer";
     RegisterClassExW(&drawerClass);
-    g_histDrawer = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHHistoryDrawer", L"历史",
+    g_histDrawer = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHHistoryDrawer",
+        Tr(L"actions.history").c_str(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, S(560), S(700),
         parent, nullptr, g_instance, nullptr);
     ShowWindow(g_histDrawer, SW_HIDE);
@@ -1514,7 +1649,8 @@ void CreateControls(HWND parent) {
     settingsClass.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     settingsClass.lpszClassName = L"DDHSettingsDrawer";
     RegisterClassExW(&settingsClass);
-    g_settingsDrawer = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHSettingsDrawer", L"设置",
+    g_settingsDrawer = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHSettingsDrawer",
+        Tr(L"settings.title").c_str(),
         WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, S(560), S(700),
         parent, nullptr, g_instance, nullptr);
     ShowWindow(g_settingsDrawer, SW_HIDE);
@@ -1540,10 +1676,10 @@ void Layout() {
     for (int i = 0; i < 3; ++i) {
         MoveWindow(g_nav[i], S(12) + i * S(140), tabY, S(130), tabH, TRUE);
     }
-    MoveWindow(g_topSettings, width - S(196), tabY, S(56), tabH, TRUE);
-    MoveWindow(g_topLog, width - S(256), tabY, S(56), tabH, TRUE);
-    MoveWindow(g_topHistory, width - S(316), tabY, S(56), tabH, TRUE);
-    MoveWindow(g_searchHost, width - S(636), tabY, S(310), tabH, TRUE);
+    MoveWindow(g_topSettings, width - S(244), tabY, S(100), tabH, TRUE);
+    MoveWindow(g_topLog, width - S(352), tabY, S(100), tabH, TRUE);
+    MoveWindow(g_topHistory, width - S(460), tabY, S(100), tabH, TRUE);
+    MoveWindow(g_searchHost, width - S(780), tabY, S(310), tabH, TRUE);
 
     int breakdownH = g_tab == 0 ? S(210) : 0;
     int breakdownY = bottom - breakdownH;
@@ -1613,7 +1749,12 @@ void UpdatePager() {
     ShowWindow(g_next, SW_SHOW);
     int size = g_tab == 0 ? 200 : 500;
     int pages = total <= 0 ? 1 : (total + size - 1) / size;
-    SetWindowTextW(g_pageLabel, Fmt(L"共 %d 条 · 第 %d/%d 页", total, page + 1, pages).c_str());
+    std::wstring pagerText = Trf(L"native.pager", {
+        { L"total", std::to_wstring(total) },
+        { L"page", std::to_wstring(page + 1) },
+        { L"pages", std::to_wstring(pages) },
+    });
+    SetWindowTextW(g_pageLabel, pagerText.c_str());
     EnableWindow(g_prev, page > 0);
     EnableWindow(g_next, (page + 1) * size < total);
     InvalidateRect(g_prev, nullptr, TRUE);
@@ -1639,7 +1780,8 @@ void FillSettlements() {
         ListView_SetItemText(list, index, 3, (LPWSTR)addr.c_str());
         std::wstring player = PlayerText(row.owner);
         ListView_SetItemText(list, index, 4, (LPWSTR)player.c_str());
-        ListView_SetItemText(list, index, 5, (LPWSTR)L"死亡");
+        std::wstring kind = Tr(L"kind.death");
+        ListView_SetItemText(list, index, 5, (LPWSTR)kind.c_str());
         ListView_SetItemText(list, index, 6, (LPWSTR)L"1");
         std::wstring hits = Fmt(L"%d", row.hits);
         ListView_SetItemText(list, index, 7, (LPWSTR)hits.c_str());
@@ -1742,8 +1884,10 @@ void FillUnits() {
             frequency = CompactNum(capped / row.attackInterval);
         }
         ListView_SetItemText(list, index, 8, (LPWSTR)frequency.c_str());
-        ListView_SetItemText(list, index, 9, (LPWSTR)(row.locust ? L"是" : L"否"));
-        ListView_SetItemText(list, index, 10, (LPWSTR)(row.illusion ? L"是" : L"否"));
+        std::wstring yes = Tr(L"common.yes");
+        std::wstring no = Tr(L"common.no");
+        ListView_SetItemText(list, index, 9, (LPWSTR)(row.locust ? yes.c_str() : no.c_str()));
+        ListView_SetItemText(list, index, 10, (LPWSTR)(row.illusion ? yes.c_str() : no.c_str()));
         std::wstring player = PlayerText(row.owner);
         ListView_SetItemText(list, index, 11, (LPWSTR)player.c_str());
         std::wstring addr = Fmt(L"0x%08X", row.addr);
@@ -1913,7 +2057,7 @@ void LoadBreakdown(long long seq) {
         if (found == summaryIndex.end()) {
             DetailRow summary;
             summary.source = L"Σ " + group.source;
-            summary.isAttack = L"汇总";
+            summary.isAttack = Tr(L"native.summary");
             summary.summary = true;
             summaryIndex[groupIdentities[i]] = summaries.size();
             summaries.push_back(summary);
@@ -1949,14 +2093,18 @@ void ReloadHistoryCombo() {
     g_historyRows.clear();
     g_historyRows = LoadHistory();
     SendMessageW(g_history, CB_RESETCONTENT, 0, 0);
-    int liveIndex = (int)SendMessageW(g_history, CB_ADDSTRING, 0,
-        (LPARAM)L"当前对局（实时）");
+    std::wstring current = Tr(L"native.currentSession");
+    int liveIndex = (int)SendMessageW(g_history, CB_ADDSTRING, 0, (LPARAM)current.c_str());
     SendMessageW(g_history, CB_SETITEMDATA, liveIndex, (LPARAM)0);
+    std::wstring unknownMap = Tr(L"native.unknownMap");
+    std::wstring deathsLabel = Tr(L"native.deathsCount");
+    std::wstring eventsLabel = Tr(L"native.eventsCount");
     for (size_t i = 0; i < g_historyRows.size(); ++i) {
         const HistoryRec& rec = g_historyRows[i];
-        std::wstring map = rec.map.empty() ? L"未知地图" : rec.map;
-        std::wstring text = Fmt(L"%s · %s · 死亡%d · 事件%d",
-            DateText(rec.started).c_str(), map.c_str(), rec.settlements, rec.events);
+        std::wstring map = rec.map.empty() ? unknownMap : rec.map;
+        std::wstring text = Fmt(L"%s · %s · %s %d · %s %d",
+            DateText(rec.started).c_str(), map.c_str(), deathsLabel.c_str(),
+            rec.settlements, eventsLabel.c_str(), rec.events);
         int index = (int)SendMessageW(g_history, CB_ADDSTRING, 0, (LPARAM)text.c_str());
         SendMessageW(g_history, CB_SETITEMDATA, index, (LPARAM)(i + 1));
     }
@@ -1989,10 +2137,12 @@ void UpdateStatusBar() {
 void RefreshAll(HWND hwnd) {
     if (g_busy) return;
     g_busy = true;
-    SetWindowTextW(g_status, L"正在读取 SQLite…");
+    std::wstring reading = Tr(L"server.readingDatabase");
+    SetWindowTextW(g_status, reading.c_str());
 
     if (!OpenDb()) {
-        SetWindowTextW(g_status, L"无法打开或创建 ddh-events.db。");
+        std::wstring failed = Tr(L"native.dbOpenFailed");
+        SetWindowTextW(g_status, failed.c_str());
         UpdateStatusBar();
         g_busy = false;
         return;
@@ -2003,7 +2153,8 @@ void RefreshAll(HWND hwnd) {
     g_activeSession = session;
 
     if (session.empty()) {
-        SetWindowTextW(g_status, L"SQLite 中还没有对局会话。");
+        std::wstring noSessions = Tr(L"native.noSessions");
+        SetWindowTextW(g_status, noSessions.c_str());
         SetWindowTextW(g_meta, L"");
         g_settlements.clear();
         g_events.clear();
@@ -2022,16 +2173,26 @@ void RefreshAll(HWND hwnd) {
     std::wstring map;
     int settles = 0, events = 0, units = 0;
     if (!QuerySessionMeta(session, map, settles, events, units)) {
-        SetWindowTextW(g_status, L"读取会话信息失败。");
+        std::wstring readFailed = Tr(L"native.readSessionFailed");
+        SetWindowTextW(g_status, readFailed.c_str());
         g_busy = false;
         return;
     }
-    std::wstring mapText = map.empty() ? L"未知地图" : map;
+    std::wstring mapText = map.empty() ? Tr(L"native.unknownMap") : map;
     std::wstring sid = session.size() > 12 ? session.substr(0, 12) : session;
-    std::wstring mode = g_session.empty() ? L"实时" : L"历史";
-    SetWindowTextW(g_status, g_session.empty() ? L"SQLite 实时数据" : L"历史会话");
-    SetWindowTextW(g_meta, Fmt(L"%s · %s · 会话 %s · 死亡 %d · 事件 %d · 单位 %d",
-        mode.c_str(), mapText.c_str(), sid.c_str(), settles, events, units).c_str());
+    std::wstring mode = g_session.empty() ? Tr(L"native.live") : Tr(L"native.historyMode");
+    std::wstring statusText = g_session.empty()
+        ? Tr(L"server.realtime") : Tr(L"native.historyStatus");
+    SetWindowTextW(g_status, statusText.c_str());
+    std::wstring metaText = Trf(L"native.meta", {
+        { L"mode", mode },
+        { L"map", mapText },
+        { L"session", sid },
+        { L"deaths", std::to_wstring(settles) },
+        { L"events", std::to_wstring(events) },
+        { L"units", std::to_wstring(units) },
+    });
+    SetWindowTextW(g_meta, metaText.c_str());
 
     std::wstring dataKey = session + L"|" + g_query + L"|" +
         std::to_wstring(g_settlePage) + L"|" + std::to_wstring(g_eventPage) + L"|" +
@@ -2196,12 +2357,8 @@ LRESULT CALLBACK DetailProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
         StyleList(data->list);
         SendMessageW(data->list, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
-        AddColumn(data->list, 0, L"伤害来源", 220);
-        AddColumn(data->list, 1, L"笔数", 60);
-        AddColumn(data->list, 2, L"原始伤害", 90);
-        AddColumn(data->list, 3, L"引擎伤害", 90);
-        AddColumn(data->list, 4, L"净掉血", 90);
-        AddColumn(data->list, 5, L"占比", 70);
+        AddColumns(data->list, kDetailColumns);
+        UpdateColumns(data->list, kDetailColumns);
         RefreshListHeader(data->list);
         for (const DetailRow& row : data->rows) {
             LVITEMW item = {};
@@ -2328,10 +2485,15 @@ void ShowDetail(HWND owner, long long seq) {
     }
 
     DetailData* data = new DetailData();
-    data->title = L"伤害构成 · " + UnitText(found->name, found->code, found->victim);
-    data->meta = Fmt(L"死亡 %s · 总伤害 %s · 笔数 %d · 最大单次 %s · 最惨1秒 %s",
-        WallText(found->wall).c_str(), Num(found->total).c_str(), found->hits,
-        Num(found->maxHit).c_str(), Num(found->peak).c_str());
+    data->title = Tr(L"breakdown.title") + L" · " +
+        UnitText(found->name, found->code, found->victim);
+    data->meta = Trf(L"native.detailMeta", {
+        { L"time", WallText(found->wall) },
+        { L"total", Num(found->total) },
+        { L"hits", std::to_wstring(found->hits) },
+        { L"maxHit", Num(found->maxHit) },
+        { L"worst", Num(found->peak) },
+    });
 
     std::string sql =
         "SELECT source_code,source_name,COUNT(*),SUM(amount),SUM(engine),"
@@ -2384,7 +2546,7 @@ void ShowDetail(HWND owner, long long seq) {
         totalCount += row.count;
     }
     DetailRow summary;
-    summary.source = L"汇总";
+    summary.source = Tr(L"native.summary");
     summary.count = totalCount;
     summary.raw = totalRaw;
     summary.engine = totalEngine;
@@ -2409,7 +2571,8 @@ void ShowDetail(HWND owner, long long seq) {
     int width = S(980), height = S(620);
     int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
     int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - height) / 2;
-    g_detail = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHNativeDetail", L"伤害构成",
+    g_detail = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHNativeDetail",
+        Tr(L"breakdown.title").c_str(),
         WS_OVERLAPPEDWINDOW, x, y, width, height, owner, nullptr, g_instance, data);
     if (!g_detail) {
         delete data;
@@ -2423,16 +2586,19 @@ void ShowDetail(HWND owner, long long seq) {
 void FillHistoryDrawer() {
     if (!g_histList) return;
     ListView_DeleteAllItems(g_histList);
+    std::wstring current = Tr(L"native.currentSession");
+    std::wstring live = Tr(L"native.live");
+    std::wstring unknownMap = Tr(L"native.unknownMap");
     LVITEMW item = {};
     item.mask = LVIF_TEXT | LVIF_PARAM;
     item.iItem = 0;
-    item.pszText = (LPWSTR)L"当前对局（实时）";
+    item.pszText = (LPWSTR)current.c_str();
     item.lParam = -1;
     ListView_InsertItem(g_histList, &item);
-    ListView_SetItemText(g_histList, 0, 1, (LPWSTR)L"实时");
+    ListView_SetItemText(g_histList, 0, 1, (LPWSTR)live.c_str());
     for (size_t i = 0; i < g_historyRows.size(); ++i) {
         const HistoryRec& rec = g_historyRows[i];
-        std::wstring map = rec.map.empty() ? L"未知地图" : rec.map;
+        std::wstring map = rec.map.empty() ? unknownMap : rec.map;
         int index = ListView_GetItemCount(g_histList);
         LVITEMW row = {};
         row.mask = LVIF_TEXT | LVIF_PARAM;
@@ -2501,10 +2667,8 @@ LRESULT CALLBACK HistoryDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             0, 0, 0, 0, hwnd, nullptr, g_instance, nullptr);
         StyleList(g_histList);
         SendMessageW(g_histList, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
-        AddColumn(g_histList, 0, L"时间", 110);
-        AddColumn(g_histList, 1, L"地图", 260);
-        AddColumn(g_histList, 2, L"死亡", 64);
-        AddColumn(g_histList, 3, L"事件", 64);
+        AddColumns(g_histList, kHistoryColumns);
+        UpdateColumns(g_histList, kHistoryColumns);
         RefreshListHeader(g_histList);
         return 0;
     case WM_SIZE:
@@ -2560,7 +2724,7 @@ void FillSettingsControls() {
     const wchar_t* languageLabels[] = { L"中文", L"English", L"Русский", L"Svenska", L"Deutsch",
         L"Tiếng Việt", L"한국어", L"Español", L"Português" };
     const wchar_t* skins[] = { L"ember", L"frost", L"crimson", L"jade" };
-    const wchar_t* skinLabels[] = { L"Ember", L"Frost", L"Crimson", L"Jade" };
+    const wchar_t* skinKeys[] = { L"skin.ember", L"skin.frost", L"skin.crimson", L"skin.jade" };
 
     SendMessageW(g_setLang, CB_RESETCONTENT, 0, 0);
     for (int i = 0; i < 9; ++i) {
@@ -2569,7 +2733,8 @@ void FillSettingsControls() {
     }
     SendMessageW(g_setSkin, CB_RESETCONTENT, 0, 0);
     for (int i = 0; i < 4; ++i) {
-        int at = (int)SendMessageW(g_setSkin, CB_ADDSTRING, 0, (LPARAM)skinLabels[i]);
+        std::wstring label = Tr(skinKeys[i]);
+        int at = (int)SendMessageW(g_setSkin, CB_ADDSTRING, 0, (LPARAM)label.c_str());
         SendMessageW(g_setSkin, CB_SETITEMDATA, at, (LPARAM)skins[i]);
     }
 
@@ -2611,6 +2776,62 @@ std::wstring ComboData(HWND combo) {
     return data ? data : L"";
 }
 
+void ApplySettingsTexts() {
+    for (const SettingsTextBinding& binding : g_settingsBindings) {
+        if (binding.wnd) {
+            SetWindowTextW(binding.wnd, Tr(binding.key).c_str());
+        }
+    }
+}
+
+void RefreshSkinLabels() {
+    if (!g_setSkin) return;
+    std::wstring current = ComboData(g_setSkin);
+    const wchar_t* skins[] = { L"ember", L"frost", L"crimson", L"jade" };
+    const wchar_t* keys[] = { L"skin.ember", L"skin.frost", L"skin.crimson", L"skin.jade" };
+    SendMessageW(g_setSkin, CB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < 4; ++i) {
+        std::wstring label = Tr(keys[i]);
+        int at = (int)SendMessageW(g_setSkin, CB_ADDSTRING, 0, (LPARAM)label.c_str());
+        SendMessageW(g_setSkin, CB_SETITEMDATA, at, (LPARAM)skins[i]);
+    }
+    int index = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (current == skins[i]) index = i;
+    }
+    SendMessageW(g_setSkin, CB_SETCURSEL, index, 0);
+}
+
+void ApplyLanguage() {
+    if (g_main) SetWindowTextW(g_main, Tr(L"app.title").c_str());
+    SetWindowTextW(g_nav[0], Tr(L"tabs.deaths").c_str());
+    SetWindowTextW(g_nav[1], Tr(L"tabs.events").c_str());
+    SetWindowTextW(g_nav[2], Tr(L"tabs.units").c_str());
+    SetWindowTextW(g_topHistory, Tr(L"actions.history").c_str());
+    SetWindowTextW(g_topLog, Tr(L"actions.logs").c_str());
+    SetWindowTextW(g_topSettings, Tr(L"actions.settings").c_str());
+    SetWindowTextW(g_prev, Tr(L"paging.previous").c_str());
+    SetWindowTextW(g_next, Tr(L"paging.next").c_str());
+    if (g_bdTitle) SetWindowTextW(g_bdTitle, Tr(L"breakdown.title").c_str());
+    if (g_search) {
+        std::wstring cue = Tr(L"native.searchCue");
+        SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)cue.c_str());
+    }
+    UpdateColumnTexts();
+    if (g_histDrawer) {
+        SetWindowTextW(g_histDrawer, Tr(L"actions.history").c_str());
+        FillHistoryDrawer();
+    }
+    if (g_settingsDrawer) {
+        SetWindowTextW(g_settingsDrawer, Tr(L"settings.title").c_str());
+        ApplySettingsTexts();
+        RefreshSkinLabels();
+    }
+    g_lastDataKey.clear();
+    RefreshAll(g_main);
+    UpdatePager();
+}
+
 bool WriteSetting(sqlite3_stmt* stmt, const wchar_t* key, const std::wstring& value) {
     sqlite3_reset(stmt);
     sqlite3_clear_bindings(stmt);
@@ -2622,6 +2843,7 @@ bool WriteSetting(sqlite3_stmt* stmt, const wchar_t* key, const std::wstring& va
 void SaveSettingsFromDrawer() {
     std::wstring path = DbPath();
     if (path.empty()) return;
+    std::wstring language = g_setLang ? ComboData(g_setLang) : L"CN";
     sqlite3* db = nullptr;
     if (sqlite3_open_v2(ToU8(path).c_str(), &db,
         SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
@@ -2635,7 +2857,6 @@ void SaveSettingsFromDrawer() {
         "INSERT INTO app_settings(key,value) VALUES(?1,?2) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value;", -1, &stmt, nullptr) == SQLITE_OK) {
         WriteSetting(stmt, L"ingame_death_summary", IsChecked(g_setSummary) ? L"1" : L"0");
-        std::wstring language = ComboData(g_setLang);
         WriteSetting(stmt, L"ui_language", language);
         WriteSetting(stmt, L"ui_language_en", language == L"EN" ? L"1" : L"0");
         WriteSetting(stmt, L"ui_language_id", L"0");
@@ -2663,6 +2884,11 @@ void SaveSettingsFromDrawer() {
         sqlite3_finalize(stmt);
     }
     sqlite3_close(db);
+    int newLang = LanguageIndexFromCode(language);
+    if (newLang != g_lang) {
+        g_lang = newLang;
+        ApplyLanguage();
+    }
 }
 
 void CloseSettingsDrawer(bool save) {
@@ -2809,6 +3035,7 @@ LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        g_settingsBindings.clear();
         auto add = [&](const wchar_t* cls, const wchar_t* text, DWORD style,
                        int x, int y, int w, int h, int id) {
             HWND item = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
@@ -2816,67 +3043,88 @@ LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(item, WM_SETFONT, (WPARAM)font, TRUE);
             return item;
         };
+        auto bind = [&](HWND wnd, const wchar_t* key) {
+            g_settingsBindings.push_back({ wnd, key });
+            return wnd;
+        };
         int x = S(16);
         int y = S(12);
         int w = S(518);
 
-        add(L"BUTTON", L"界面", BS_GROUPBOX, x, y, w, S(82), 0);
-        add(L"STATIC", L"语言", SS_LEFT, x + S(16), y + S(22), S(72), S(20), 0);
+        bind(add(L"BUTTON", Tr(L"native.interfaceSection").c_str(), BS_GROUPBOX,
+            x, y, w, S(82), 0), L"native.interfaceSection");
+        bind(add(L"STATIC", Tr(L"settings.language").c_str(), SS_LEFT,
+            x + S(16), y + S(22), S(130), S(20), 0), L"settings.language");
         g_setLang = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
-            x + S(96), y + S(20), S(200), S(200), ID_SET_LANG);
-        add(L"STATIC", L"皮肤", SS_LEFT, x + S(16), y + S(52), S(72), S(20), 0);
+            x + S(146), y + S(20), S(190), S(200), ID_SET_LANG);
+        bind(add(L"STATIC", Tr(L"settings.skin").c_str(), SS_LEFT,
+            x + S(16), y + S(52), S(130), S(20), 0), L"settings.skin");
         g_setSkin = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
-            x + S(96), y + S(50), S(200), S(200), ID_SET_SKIN);
+            x + S(146), y + S(50), S(190), S(200), ID_SET_SKIN);
         y += S(92);
 
-        add(L"BUTTON", L"游戏内阵亡总结", BS_GROUPBOX, x, y, w, S(140), 0);
-        g_setSummary = add(L"BUTTON", L"游戏内显示阵亡总结", BS_AUTOCHECKBOX,
-            x + S(16), y + S(22), S(300), S(22), ID_SET_SUMMARY);
-        add(L"STATIC", L"伤害总结名称", SS_LEFT, x + S(16), y + S(52), S(120), S(20), 0);
-        g_setNamePlayer = add(L"BUTTON", L"玩家昵称",
-            BS_AUTORADIOBUTTON | WS_GROUP, x + S(140), y + S(50), S(110), S(22), ID_SET_NAME_PLAYER);
-        g_setNameHero = add(L"BUTTON", L"第一个英雄",
-            BS_AUTORADIOBUTTON, x + S(255), y + S(50), S(120), S(22), ID_SET_NAME_HERO);
-        add(L"STATIC", L"阵亡总结头像", SS_LEFT, x + S(16), y + S(84), S(120), S(20), 0);
-        g_setAvatar2D = add(L"BUTTON", L"2D 图标",
-            BS_AUTORADIOBUTTON | WS_GROUP, x + S(140), y + S(82), S(100), S(22), ID_SET_AVATAR_2D);
-        g_setAvatar3D = add(L"BUTTON", L"3D 模型",
-            BS_AUTORADIOBUTTON, x + S(250), y + S(82), S(100), S(22), ID_SET_AVATAR_3D);
+        bind(add(L"BUTTON", Tr(L"settings.summarySection").c_str(), BS_GROUPBOX,
+            x, y, w, S(140), 0), L"settings.summarySection");
+        g_setSummary = bind(add(L"BUTTON", Tr(L"settings.showSummary").c_str(),
+            BS_AUTOCHECKBOX, x + S(16), y + S(22), S(300), S(22), ID_SET_SUMMARY),
+            L"settings.showSummary");
+        bind(add(L"STATIC", Tr(L"native.summaryName").c_str(), SS_LEFT,
+            x + S(16), y + S(52), S(150), S(20), 0), L"native.summaryName");
+        g_setNamePlayer = bind(add(L"BUTTON", Tr(L"settings.summaryNamePlayer").c_str(),
+            BS_AUTORADIOBUTTON | WS_GROUP, x + S(170), y + S(50), S(120), S(22),
+            ID_SET_NAME_PLAYER), L"settings.summaryNamePlayer");
+        g_setNameHero = bind(add(L"BUTTON", Tr(L"settings.summaryNameHero").c_str(),
+            BS_AUTORADIOBUTTON, x + S(300), y + S(50), S(130), S(22),
+            ID_SET_NAME_HERO), L"settings.summaryNameHero");
+        bind(add(L"STATIC", Tr(L"native.avatarLabel").c_str(), SS_LEFT,
+            x + S(16), y + S(84), S(120), S(20), 0), L"native.avatarLabel");
+        g_setAvatar2D = bind(add(L"BUTTON", Tr(L"settings.avatar2d").c_str(),
+            BS_AUTORADIOBUTTON | WS_GROUP, x + S(140), y + S(82), S(100), S(22),
+            ID_SET_AVATAR_2D), L"settings.avatar2d");
+        g_setAvatar3D = bind(add(L"BUTTON", Tr(L"settings.avatar3d").c_str(),
+            BS_AUTORADIOBUTTON, x + S(250), y + S(82), S(100), S(22),
+            ID_SET_AVATAR_3D), L"settings.avatar3d");
         y += S(150);
 
-        add(L"BUTTON", L"调试", BS_GROUPBOX, x, y, w, S(140), 0);
-        struct { const wchar_t* text; int id; HWND* box; } debug[] = {
-            { L"调试总开关", ID_SET_DEBUG, &g_setDebug },
-            { L"调试日志", ID_SET_DEBLOG, &g_setDebugLog },
-            { L"模型自检", ID_SET_SELFTEST, &g_setSelftest },
-            { L"模型面板自检", ID_SET_PANEL, &g_setPanel },
-            { L"地图扫描", ID_SET_MAP, &g_setMap },
-            { L"模型钩子调试", ID_SET_HOOK, &g_setHook },
-            { L"引擎伤害探针", ID_SET_PROBE, &g_setProbe },
+        bind(add(L"BUTTON", Tr(L"settings.debugSection").c_str(), BS_GROUPBOX,
+            x, y, w, S(140), 0), L"settings.debugSection");
+        struct { const wchar_t* key; int id; HWND* box; } debug[] = {
+            { L"settings.debugEnabled", ID_SET_DEBUG, &g_setDebug },
+            { L"settings.debugLog", ID_SET_DEBLOG, &g_setDebugLog },
+            { L"settings.modelSelftest", ID_SET_SELFTEST, &g_setSelftest },
+            { L"settings.modelPanelTest", ID_SET_PANEL, &g_setPanel },
+            { L"settings.mapScan", ID_SET_MAP, &g_setMap },
+            { L"settings.hookModel", ID_SET_HOOK, &g_setHook },
+            { L"settings.engineProbe", ID_SET_PROBE, &g_setProbe },
         };
         for (int i = 0; i < 7; ++i) {
             int col = i % 2;
             int row = i / 2;
-            *debug[i].box = add(L"BUTTON", debug[i].text, BS_AUTOCHECKBOX,
-                x + S(16) + col * S(250), y + S(22) + row * S(26), S(230), S(22), debug[i].id);
+            *debug[i].box = bind(add(L"BUTTON", Tr(debug[i].key).c_str(), BS_AUTOCHECKBOX,
+                x + S(16) + col * S(250), y + S(22) + row * S(26), S(230), S(22),
+                debug[i].id), debug[i].key);
         }
         y += S(150);
 
-        add(L"BUTTON", L"改键", BS_GROUPBOX, x, y, w, S(176), 0);
-        const wchar_t* hotkeyLabels[] = { L"展开 / 隐藏", L"记录选中单位", L"取消 / 清空",
-            L"查看统计", L"自检" };
+        bind(add(L"BUTTON", Tr(L"settings.hotkeysSection").c_str(), BS_GROUPBOX,
+            x, y, w, S(176), 0), L"settings.hotkeysSection");
+        const wchar_t* hotkeyKeys[] = { L"native.hotkeyTilde", L"native.hotkeyRecord",
+            L"native.hotkeyCancel", L"native.hotkeyQuery", L"native.hotkeySelftest" };
         for (int i = 0; i < 5; ++i) {
-            add(L"STATIC", hotkeyLabels[i], SS_LEFT,
-                x + S(16), y + S(24) + i * S(28), S(140), S(20), 0);
+            bind(add(L"STATIC", Tr(hotkeyKeys[i]).c_str(), SS_LEFT,
+                x + S(16), y + S(24) + i * S(28), S(150), S(20), 0), hotkeyKeys[i]);
             g_setHk[i] = add(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER,
-                x + S(160), y + S(22) + i * S(28), S(200), S(22), ID_SET_HK_TILDE + i);
+                x + S(170), y + S(22) + i * S(28), S(190), S(22), ID_SET_HK_TILDE + i);
             SetWindowSubclass(g_setHk[i], HotkeyEditProc, (UINT_PTR)i, 0);
         }
         y += S(186);
 
-        add(L"BUTTON", L"确定", BS_DEFPUSHBUTTON, S(270), y, S(80), S(28), ID_SET_OK);
-        add(L"BUTTON", L"取消", BS_PUSHBUTTON, S(360), y, S(80), S(28), ID_SET_CANCEL);
-        add(L"BUTTON", L"应用", BS_PUSHBUTTON, S(450), y, S(80), S(28), ID_SET_APPLY);
+        bind(add(L"BUTTON", Tr(L"native.ok").c_str(), BS_DEFPUSHBUTTON,
+            S(270), y, S(80), S(28), ID_SET_OK), L"native.ok");
+        bind(add(L"BUTTON", Tr(L"settings.cancel").c_str(), BS_PUSHBUTTON,
+            S(360), y, S(80), S(28), ID_SET_CANCEL), L"settings.cancel");
+        bind(add(L"BUTTON", Tr(L"native.apply").c_str(), BS_PUSHBUTTON,
+            S(450), y, S(80), S(28), ID_SET_APPLY), L"native.apply");
         return 0;
     }
     case WM_COMMAND: {
@@ -3194,7 +3442,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     g_dpi = (UINT)GetDeviceCaps(screen, LOGPIXELSX);
     ReleaseDC(nullptr, screen);
 
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"DDHNativeMain", L"魔兽死亡结算",
+    OpenDb();
+    g_lang = LanguageIndexFromCode(ReadSetting(L"ui_language", L"CN"));
+    std::wstring windowTitle = Tr(L"app.title");
+
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"DDHNativeMain", windowTitle.c_str(),
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, S(1280), S(820),
         nullptr, nullptr, instance, nullptr);
