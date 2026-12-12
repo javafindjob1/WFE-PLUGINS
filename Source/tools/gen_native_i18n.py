@@ -156,6 +156,11 @@ native = {
     "native.apply": [
         "应用", "Apply", "Применить", "Använd", "Übernehmen", "Áp dụng", "적용", "Aplicar", "Aplicar",
     ],
+    "native.restoreDefaults": [
+        "还原默认值", "Restore defaults", "Сбросить настройки", "Återställ standard",
+        "Standard wiederherstellen", "Khôi phục mặc định", "기본값 복원",
+        "Restaurar valores", "Restaurar padrões",
+    ],
     "native.interfaceSection": [
         "界面", "Interface", "Интерфейс", "Gränssnitt", "Oberfläche", "Giao diện", "인터페이스",
         "Interfaz", "Interface",

@@ -100,6 +100,7 @@ enum ControlId {
     ID_SET_HK_CANCEL,
     ID_SET_HK_QUERY,
     ID_SET_HK_SELFTEST,
+    ID_SET_RESTORE,
 };
 
 const UINT_PTR TIMER_REFRESH = 1;
@@ -3043,6 +3044,38 @@ LRESULT CALLBACK HotkeyEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+void SelectComboData(HWND combo, const wchar_t* code) {
+    if (!combo) return;
+    int count = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    for (int i = 0; i < count; ++i) {
+        const wchar_t* data = (const wchar_t*)SendMessageW(combo, CB_GETITEMDATA, i, 0);
+        if (data && _wcsicmp(data, code) == 0) {
+            SendMessageW(combo, CB_SETCURSEL, i, 0);
+            return;
+        }
+    }
+}
+
+// Restore the options shown in this dialog to their built-in defaults.
+// Nothing is persisted until the user presses OK or Apply.
+void RestoreDefaultSettings() {
+    SelectComboData(g_setLang, L"CN");
+    SelectComboData(g_setSkin, L"ember");
+    SetCheck(g_setSummary, true);
+    SetCheck(g_setNamePlayer, true);
+    SetCheck(g_setNameHero, false);
+    SetCheck(g_setAvatar2D, false);
+    SetCheck(g_setAvatar3D, true);
+    HWND debugBoxes[] = { g_setDebug, g_setDebugLog, g_setSelftest, g_setPanel,
+        g_setMap, g_setHook, g_setProbe };
+    for (HWND box : debugBoxes) SetCheck(box, false);
+    const wchar_t* defaults[] = { L"~", L"ctrl+alt+r", L"ctrl+alt+s",
+        L"ctrl+alt+q", L"ctrl+alt+m" };
+    for (int i = 0; i < 5; ++i) {
+        if (g_setHk[i]) SetWindowTextW(g_setHk[i], defaults[i]);
+    }
+}
+
 LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -3131,6 +3164,8 @@ LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         y += S(186);
 
+        bind(add(L"BUTTON", Tr(L"native.restoreDefaults").c_str(), BS_PUSHBUTTON,
+            S(16), y, S(170), S(28), ID_SET_RESTORE), L"native.restoreDefaults");
         bind(add(L"BUTTON", Tr(L"native.ok").c_str(), BS_DEFPUSHBUTTON,
             S(270), y, S(80), S(28), ID_SET_OK), L"native.ok");
         bind(add(L"BUTTON", Tr(L"settings.cancel").c_str(), BS_PUSHBUTTON,
@@ -3151,6 +3186,10 @@ LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (id == ID_SET_APPLY) {
             SaveSettingsFromDrawer();
+            return 0;
+        }
+        if (id == ID_SET_RESTORE) {
+            RestoreDefaultSettings();
             return 0;
         }
         return 0;

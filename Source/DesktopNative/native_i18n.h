@@ -181,6 +181,7 @@ static const NativeMessage kNativeMessages[] = {
     { L"native.summary", { L"汇总", L"Summary", L"Итого", L"Summa", L"Summe", L"Tổng", L"합계", L"Resumen", L"Total" } },
     { L"native.ok", { L"确定", L"OK", L"ОК", L"OK", L"OK", L"OK", L"확인", L"Aceptar", L"OK" } },
     { L"native.apply", { L"应用", L"Apply", L"Применить", L"Använd", L"Übernehmen", L"Áp dụng", L"적용", L"Aplicar", L"Aplicar" } },
+    { L"native.restoreDefaults", { L"还原默认值", L"Restore defaults", L"Сбросить настройки", L"Återställ standard", L"Standard wiederherstellen", L"Khôi phục mặc định", L"기본값 복원", L"Restaurar valores", L"Restaurar padrões" } },
     { L"native.interfaceSection", { L"界面", L"Interface", L"Интерфейс", L"Gränssnitt", L"Oberfläche", L"Giao diện", L"인터페이스", L"Interfaz", L"Interface" } },
     { L"native.avatarLabel", { L"阵亡总结头像", L"Avatar", L"Аватар", L"Avatar", L"Avatar", L"Ảnh đại diện", L"아이콘", L"Avatar", L"Avatar" } },
     { L"native.summaryName", { L"伤害总结名称", L"Summary name", L"Имя в сводке", L"Sammanfattningsnamn", L"Name der Übersicht", L"Tên tổng kết", L"요약 이름", L"Nombre del resumen", L"Nome do resumo" } },
