@@ -3817,9 +3817,9 @@ LRESULT CALLBACK SettingsDrawerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             L"native.hotkeyCancel", L"native.hotkeyQuery", L"native.hotkeySelftest" };
         for (int i = 0; i < 5; ++i) {
             bind(add(L"STATIC", Tr(hotkeyKeys[i]).c_str(), SS_LEFT,
-                x + S(16), y + S(24) + i * S(28), S(150), S(20), 0), hotkeyKeys[i]);
+                x + S(16), y + S(24) + i * S(28), S(240), S(20), 0), hotkeyKeys[i]);
             g_setHk[i] = add(L"EDIT", L"", ES_AUTOHSCROLL | WS_BORDER,
-                x + S(170), y + S(22) + i * S(28), S(190), S(22), ID_SET_HK_TILDE + i);
+                x + S(258), y + S(22) + i * S(28), S(190), S(22), ID_SET_HK_TILDE + i);
             SetWindowSubclass(g_setHk[i], HotkeyEditProc, (UINT_PTR)i, 0);
         }
         y += S(186);
