@@ -660,7 +660,10 @@ static void DdhDbFlushRing(void)
                     if (a->firstTick == 0) a->firstTick = e->tickMs;
                     a->lastTick = e->tickMs;
                 }
-                if (e->hpBefore > 0.0f && e->hpAfter <= 0.0f)
+                /* 嵌套伤害中外层帧也会看到 hpBefore > 0 且 hpAfter <= 0，但它自己的
+                   净掉血为 0（被同目标子帧扣掉）。只由真正造成本次掉血的致命帧结算，
+                   避免一次死亡写两条结算并拆散致命一击。 */
+                if (e->hpBefore > 0.0f && e->hpAfter <= 0.0f && e->actual > 0.005f)
                 {
                     a->fatalSource = e->source;
                     a->fatalCode = e->sourceCode;
