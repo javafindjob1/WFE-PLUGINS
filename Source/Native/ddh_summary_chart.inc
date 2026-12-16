@@ -1394,8 +1394,10 @@ static int DdhSummaryChartKind(const DdhEvent* e)
         while (bit < 31 && (mask & (1u << bit)) == 0) ++bit;
         damageType = bit;
     }
-    if (e->attackType != 0 && damageType != 4) return 2;
+    /* 物理 = 普通伤害类型（bit 4）；纯粹 = 非物理且攻击类型既非 0（普通/默认）
+       也非 4（魔法）；其余（攻击类型 0 或 4）为法术。 */
     if (damageType == 4) return 0;
+    if (e->attackType != 0 && e->attackType != 4) return 2;
     return 1;
 }
 
