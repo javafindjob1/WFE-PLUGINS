@@ -2842,37 +2842,39 @@ static uint32_t RecordDamage(uint32_t victim, uint32_t infoPtr, uint32_t isPhysi
 }
 
 /* ===========================================================================
-   v9：热键（Ctrl+Alt+R / S / Q�? 记录单位 + 死亡结算广播
+   v9：热键（Ctrl+Alt+R 记录单位（不变）/ Ctrl+Alt+Q 选中单位（仅本地统计）/ Ctrl+Alt+S 取消）
    ---------------------------------------------------------------------------
-   线程模型（和插件 UDamageWatcherHook.cpp 的“热键线�?-> 游戏线程执行”同思路）：
-      * 热键线程 DdhHotkeyThreadProc 只做三件事：RegisterHotKey、GetMessage�?
-        把待办标志位�?1，然�?PostMessage 给游戏窗口。不读游戏内存、不调引擎函数�?
-      * v12（用户反馈“按了热键要等挨打才出提示，延迟不可接受”）：动�?*立刻**�?
-        游戏线程执行 —�?子类化游戏窗口（SetWindowLongPtrW），热键线程
-        PostMessage(WM_APP+0xDD)，游戏窗口过程里当场�?DdhProcessPending()�?
-        以前只把待办挂在“下一次伤害事件”上，所以没伤害就一直不响应�?
-      * 死亡结算仍然�?DdhProcessDeferred() 在【最外层】伤害函数退出后发�?—�?
-        那条必须在引擎扣血过程之外跑，跟热键无关�?
-      * 伤害事件路径里也保留一�?DdhProcessPending()：窗口没找到 / PostMessage 失败
-        时退化成旧行为，不至于完全没反应�?
-      * 热键线程第一次被拉起也是�?DdhDamageFunc 里（进图后才可能有伤害）�?
-        不在 DllMain �?CreateThread，避免加载器锁期间起线程�?
+   线程模型（和插件 UDamageWatcherHook.cpp 的“热键线程 -> 游戏线程执行”同思路）：
+      * 热键线程 DdhHotkeyThreadProc 只做三件事：RegisterHotKey、GetMessage；
+        把待办标志位置 1，然后 PostMessage 给游戏窗口。不读游戏内存、不调引擎函数。
+      * v12（用户反馈“按了热键要等挨打才出提示，延迟不可接受”）：动作立刻在
+        游戏线程执行 —— 子类化游戏窗口（SetWindowLongPtrW），热键线程
+        PostMessage(WM_APP+0xDD)，游戏窗口过程里当场调 DdhProcessPending()。
+        以前只把待办挂在“下一次伤害事件”上，所以没伤害就一直不响应。
+      * 死亡统计仍然由 DdhProcessDeferred() 在【最外层】伤害函数退出后发 ——
+        那条必须在引擎扣血过程之外跑，跟热键无关。
+      * 伤害事件路径里也保留一次 DdhProcessPending()：窗口没找到 / PostMessage 失败
+        时退化成旧行为，不至于完全没反应。
+      * 热键线程第一次被拉起也是在 DdhDamageFunc 里（进图后才可能有伤害），
+        不在 DllMain 里 CreateThread，避免加载器锁期间起线程。
 
-   选区链（�?C# �?Core/Probe.cs、Core/Wc3Game.cs 完全一致，照抄偏移）：
+   选区链（和 C# Core/Probe.cs、Core/Wc3Game.cs 完全一致，照抄偏移）：
      ctx    = *(game.dll + 0xBE4238)
-     pid    = *(u16*)(ctx + 0x28)                  本地玩家�?
+     pid    = *(u16*)(ctx + 0x28)                  本地玩家号
      player = *(u32*)(ctx + 0x58 + 4*pid)          本地玩家对象
      sel    = *(u32*)(player + 0x34)               选区容器
-     node   = *(u32*)(sel + 0x1F0)                 首个选中节点（备用链 sel + 0x08�?
+     node   = *(u32*)(sel + 0x1F0)                 首个选中节点（备用链 sel + 0x08）
      unit   = *(u32*)(node + 8)                    单位对象
-   每一跳都先做地址区间检查，整段再包 __try/__except；取不到只写日志�?
+   每一跳都先做地址区间检查，整段再包 __try/__except；取不到只写日志。
 
-   消息口径（v11：聊天里**只发来源占比**，主段按用户要求不再显示）：
-     死亡结算   �?【伤害】雪�?0.0% 狼人20.0%
-     Ctrl+Alt+Q �?【当前伤害】雪�?0.0% 狼人20.0%
-      占比 = 该来源净掉血 ÷ Σ净掉血（Σ净�?0 时退回原始伤害口径，与主界面一致）
-   名字/时间/受击次数/净掉血/最大单�?只留在界面和日志里（日志会原样打整条消息）�?
-   Ctrl+Alt+R / S 的反馈只在本机消息区（【已选中】�?/ 【已取消】…），不进公共聊天�?
+   消息口径（v11：聊天里只发来源占比，主段按用户要求不再显示）：
+     记录单位（Ctrl+Alt+R）死亡后 -> 【伤害】雪狼80.0% 狼人20.0%
+       保持原行为：直投聊天发送，失败兜底本机显示。
+     选中单位（Ctrl+Alt+Q）死亡后 -> 【伤害】... 同上格式，但只通过
+       DisplayTimedTextToPlayer 显示给本地玩家，不公共聊天广播。
+     占比 = 该来源净掉血 ÷ Σ净掉血（Σ净掉血 <= 0 时退回原始伤害口径，与主界面一致）。
+   名字/时间/受击次数/净掉血/最大单次只留在界面和日志里（日志会原样打整条消息）。
+   Ctrl+Alt+Q / S 的反馈只在本机消息区（【已选中】/【已取消】…），不进公共聊天。
    =========================================================================== */
 
 /* ---- 热键 ID：外部测试脚�?PostThreadMessage(WM_HOTKEY, 这个 id) 也能触发 ---- */
@@ -3010,7 +3012,8 @@ struct DdhTrack
     uint32_t   hits;
     uint32_t   startMs;
     uint32_t   srcCount;
-    uint32_t   dead;        /* 1 = 已经广播过死亡，等它复活再重新统�?*/
+    uint32_t   dead;        /* 1 = 已经广播过死亡，等它复活再重新统计 */
+    uint32_t   localOnly;   /* 1 = Q 选中：死亡统计只发给本地玩家；0 = R 原流程 */
     float      maxHit;
     double     raw, engine, map, net;
     char       label[96];   /* �?R 时查好的“名�?�?�?*/
@@ -4188,33 +4191,29 @@ static int DdhShowLocalText(const char* utf8)
 }
 
 /* ---------------------------------------------------------------------------
-   本机提示（热键反馈）：只调一�?DisplayTimedTextToPlayer，别的玩家看不到�?
-   v11：Ctrl+Alt+R 选中 / Ctrl+Alt+S 开关都在这里给一句提示�?
-   为什么不�?DdhDeliverText：那条路�?*直投公共聊天**（收件人=全部），
-   热键反馈要是也广播出去，等于每按一�?R 就跟全房间喊一声，太吵�?
+   本机提示（热键反馈与本地统计消息）：只调一次 DisplayTimedTextToPlayer，
+   别的玩家看不到。
+   为什么不走 DdhDeliverText：那条路是直投公共聊天（收件人=全部），
+   热键反馈和已记录单位的死亡统计只应给本地玩家看，不能广播。
    --------------------------------------------------------------------------- */
 static volatile LONG g_toastLogCount = 0;
 
-static void DdhToast(const char* utf8)
+/* 把一段 UTF-8 文本显示给本地玩家（DisplayTimedTextToPlayer，仅本机屏幕可见）。 */
+static void DdhShowLocalPlayerTimed(const char* utf8, float duration)
 {
     if (!utf8 || !utf8[0]) return;
-
-    if (InterlockedIncrement(&g_toastLogCount) <= 20)
-    {
-        LogLine("热键提示（仅本机）：%s", utf8);
-    }
 
     const uint32_t dt = DdhGetDtttp();
     if (!dt)
     {
-        /* 屏幕提示不可用（native 还没就绪）：只留日志，绝不影响统�?*/
+        /* 屏幕提示不可用（native 还没就绪）：只留日志，绝不影响统计 */
         return;
     }
 
     const uint32_t s = DdhMakeJassString(utf8);
     if (!s) return;
 
-    /* 尽量只发给本机玩家：ctx+0x28 是本地玩家号�? 基），拿不到就传 0 */
+    /* 尽量只发给本机玩家：ctx+0x28 是本地玩家号（0 基），拿不到就传 0 */
     uint32_t player = 0;
     const uint32_t pn = DdhGetPlayerNative();
     if (pn && g_modBase)
@@ -4231,16 +4230,43 @@ static void DdhToast(const char* utf8)
         }
     }
 
-    float x = 0.0f, y = 0.05f, dur = 6.0f;
+    float x = 0.0f, y = 0.05f;
     __try
     {
         ((void (__cdecl*)(uint32_t, const float*, const float*, const float*, uint32_t))(uintptr_t)dt)
-            (player, &x, &y, &dur, s);
+            (player, &x, &y, &duration, s);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        LogLine("热键提示：上屏抛异常 code=%08X（已吞掉，不影响统计）", (unsigned)GetExceptionCode());
+        LogLine("本机提示：上屏抛异常 code=%08X（已吞掉，不影响统计）", (unsigned)GetExceptionCode());
     }
+}
+
+static void DdhToast(const char* utf8)
+{
+    if (!utf8 || !utf8[0]) return;
+    if (InterlockedIncrement(&g_toastLogCount) <= 20)
+    {
+        LogLine("热键提示（仅本机）：%s", utf8);
+    }
+    DdhShowLocalPlayerTimed(utf8, 6.0f);
+}
+
+/* 仅发送给本地玩家的统计消息：不走公共聊天直投，只在本机屏幕显示。 */
+static void DdhDeliverLocalText(const char* textUtf8, float duration)
+{
+    if (!textUtf8 || !textUtf8[0]) return;
+
+    char utf8[1024] = { 0 };
+    strncpy_s(utf8, sizeof(utf8), textUtf8, _TRUNCATE);
+    DdhTruncateUtf8(utf8, sizeof(utf8), DDH_MSG_MAX_BYTES);
+    const unsigned len = (unsigned)strlen(utf8);
+
+    if (InterlockedIncrement(&g_ddhMsgLogCount) <= 60)
+    {
+        LogLine("统计消息（仅本地玩家，UTF-8 %u 字节）=%s", len, utf8);
+    }
+    DdhShowLocalPlayerTimed(utf8, duration);
 }
 
 /* 发送一�?*已经�?UTF-8** 的消息：先直投广播，失败再兜底本机显示。只在游戏线程调用�?
@@ -4697,7 +4723,7 @@ static void DdhGlobalAdd(const DdhEvent* e)
 
 static void DdhTrackEvent(const DdhEvent* e)
 {
-    /* 阵亡总结按“本地玩家英雄”自动统计，不依赖 Ctrl+Alt+R 记录单位。 */
+    /* 阵亡总结按“本地玩家英雄”自动统计，不依赖 Ctrl+Alt+Q 记录单位。 */
     DdhSelfSummaryEvent(e);
 
     /* S 取消后 unit=0：伤害事件不再进入受击累计。下一次 R 再开启。 */
@@ -4714,10 +4740,12 @@ static void DdhTrackEvent(const DdhEvent* e)
         {
             const uint32_t unit = e->victim;
             const uint32_t code = e->victimCode;
+            const uint32_t localOnly = g_ddhTrack.localOnly;
             memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
-            g_ddhTrack.unit    = unit;
-            g_ddhTrack.code    = code;
-            g_ddhTrack.startMs = GetTickCount();
+            g_ddhTrack.unit      = unit;
+            g_ddhTrack.code      = code;
+            g_ddhTrack.startMs   = GetTickCount();
+            g_ddhTrack.localOnly = localOnly;
             DdhUnitLabelSafe(unit, code, g_ddhTrack.label, sizeof(g_ddhTrack.label));
             LogLine("热键：记录单位复活（0x%08X），统计已重置，继续跟踪", unit);
         }
@@ -4791,9 +4819,10 @@ static void DdhTrackEvent(const DdhEvent* e)
         DdhBuildTrackText(g_ddhDeferText, sizeof(g_ddhDeferText), 1);
         if (g_ddhDeferText[0])
         {
-            g_ddhDeferKind = 1;
-            LogLine("热键：记录单位 0x%08X 死亡（后血 %.2f），【伤害】已排队（本层伤害函数退出后发送）",
-                    e->victim, (double)e->hpAfter);
+            g_ddhDeferKind = g_ddhTrack.localOnly ? 2 : 1;
+            LogLine("热键：记录单位 0x%08X 死亡（后血 %.2f），【伤害】已排队（本层伤害函数退出后%s）",
+                    e->victim, (double)e->hpAfter,
+                    g_ddhTrack.localOnly ? "仅发给本地玩家" : "发送");
         }
         else
         {
@@ -5044,19 +5073,22 @@ static uint32_t DdhReadSelection(int* usedAlt)
     return unit;
 }
 
-/* ---- R：记录当前选中的单位（统计清零，之后一直跟它） ----
+/* ---- 选中单位（Ctrl+Alt+Q）：记录当前选中的单位（统计清零，之后一直跟它） ----
    v11：选中/选不中都�?*本机消息�?*给一句提示（DdhToast，只本机可见，不进公共聊天）�?*/
-static void DdhDoRecord(void)
+static void DdhDoRecord(int localOnly)
 {
+    const char* hkName = localOnly ? "Ctrl+Alt+Q" : "Ctrl+Alt+R";
     int usedAlt = 0;
     const uint32_t unit = DdhReadSelection(&usedAlt);
     if (!unit)
     {
         if (InterlockedIncrement(&g_ddhHkFailLogged) <= 10)
-            LogLine("热键：Ctrl+Alt+R 没取到选中单位（选区链为空：先左键点一个单位再按）");
+            LogLine("热键：%s 没取到选中单位（选区链为空：先左键点一个单位再按）", hkName);
 
         char msg[256] = { 0 };
-        DdhAppendLabel(msg, sizeof(msg), "【未选中】先左键点一个单位，再按 Ctrl+Alt+R");
+        DdhAppendLabel(msg, sizeof(msg), localOnly
+            ? "【未选中】先左键点一个单位，再按 Ctrl+Alt+Q"
+            : "【未选中】先左键点一个单位，再按 Ctrl+Alt+R");
         DdhToast(msg);
         return;
     }
@@ -5070,19 +5102,21 @@ static void DdhDoRecord(void)
     /* 新一局/重新记录时清掉旧的英雄名缓存，等新的伤害事件重新记录。 */
     memset(g_ddhPlayerHeroNames, 0, sizeof(g_ddhPlayerHeroNames));
     memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
-    g_ddhTrack.unit    = unit;
-    g_ddhTrack.code    = code;
-    g_ddhTrack.startMs = GetTickCount();
+    g_ddhTrack.unit      = unit;
+    g_ddhTrack.code      = code;
+    g_ddhTrack.startMs   = GetTickCount();
+    g_ddhTrack.localOnly = localOnly ? 1u : 0u;
 
     char label[96] = { 0 };
     DdhUnitLabel(unit, code, label, sizeof(label));
     strncpy_s(g_ddhTrack.label, sizeof(g_ddhTrack.label), label, _TRUNCATE);
 
     if (InterlockedIncrement(&g_ddhHkActionLogged) <= 40)
-        LogLine("热键：Ctrl+Alt+R 已记录 %s 0x%08X（%s链；%s）",
-                label, unit,
+        LogLine("热键：%s 已记录 %s 0x%08X（%s链；%s；%s）",
+                hkName, label, unit,
                 usedAlt ? "备用 sel+0x08" : "sel+0x1F0",
-                oldUnit ? "旧的记录已替换、统计清零" : "新记录");
+                oldUnit ? "旧的记录已替换、统计清零" : "新记录",
+                localOnly ? "死亡统计仅发本地玩家" : "死亡统计按原方式发送");
 
     /* 本机消息区提示（名字按原字节拼，别再转码�?*/
     {
@@ -5109,7 +5143,7 @@ static void DdhDoRecord(void)
         LogLine("热键：上一个记录单位 0x%08X 的 %u 次受击统计已丢弃", oldUnit, (unsigned)oldHits);
 }
 
-/* ---- S：取消当前记录并清空伤害缓存；不设置阻止下一次 R 的状态。 ---- */
+/* ---- S：取消当前记录并清空伤害缓存；不设置阻止下一次选中单位的状态。 ---- */
 static void DdhClearDamageCache(void)
 {
     memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
@@ -5127,7 +5161,7 @@ static void DdhDoCancel(void)
     DdhClearDamageCache();
 
     if (InterlockedIncrement(&g_ddhHkCancelLogged) <= 40)
-        LogLine("热键：Ctrl+Alt+S 已取消记录 0x%08X，清空 %u 次受击统计（下一次 R 可重新记录）",
+        LogLine("热键：Ctrl+Alt+S 已取消记录 0x%08X，清空 %u 次受击统计（下一次 R 或 Q 可重新记录）",
                 oldUnit, (unsigned)oldHits);
 
     char msg[256] = { 0 };
@@ -5135,13 +5169,13 @@ static void DdhDoCancel(void)
     DdhToast(msg);
 }
 
-/* ---- Q：立即发一条当前来源占比（【当前伤害】…） ---- */
+/* ---- 查看当前统计（Ctrl+Alt+R）：立即发一条当前来源占比（【当前伤害】…） ---- */
 static void DdhDoQuery(void)
 {
     char text[768] = { 0 };
     g_msgNameRawUtf8 = 0;
     g_msgNameGbkFallback = 0;
-    /* Q 在游戏线程的消息通道里执行：这里补读一次名称来源配置。 */
+    /* 查看统计在游戏线程的消息通道里执行：这里补读一次名称来源配置。 */
     DdhRefreshSummaryNameMode();
     if (g_ddhTrack.unit)
     {
@@ -5156,13 +5190,13 @@ static void DdhDoQuery(void)
 
     if (!text[0])
     {
-        LogLine("Q 统计：没有可发的统计（既没有记录单位，也还没统计到伤害）");
+        LogLine("查看统计：没有可发的统计（既没有记录单位，也还没统计到伤害）");
         return;
     }
 
     if (InterlockedIncrement(&g_ddhHkQueryLogged) <= 40)
     {
-        LogLine("Q 统计：%s", text);
+        LogLine("查看统计：%s", text);
     }
 
     DdhDeliverText(text);
@@ -5173,10 +5207,10 @@ static void DdhProcessPending(void)
 {
     /* 名称来源配置在安全点刷新（伤害钩子只读缓存，不碰 SQLite）。 */
     DdhRefreshSummaryNameMode();
-    if (InterlockedExchange(&g_ddhPendR, 0)) DdhDoRecord();
+    if (InterlockedExchange(&g_ddhPendR, 0)) DdhDoRecord(0);   /* hotkey_record（Ctrl+Alt+R）→ 记录选中单位（保持不变） */
     if (InterlockedExchange(&g_ddhPendM, 0)) { LogLine("SELFTEST: manual M hotkey -> 等下一次伤害在游戏循环里执行"); InterlockedExchange(&g_selfTestRequest, 1); }
     if (InterlockedExchange(&g_ddhPendS, 0)) DdhDoCancel();
-    if (InterlockedExchange(&g_ddhPendQ, 0)) DdhDoQuery();
+    if (InterlockedExchange(&g_ddhPendQ, 0)) DdhDoRecord(1);   /* hotkey_query（Ctrl+Alt+Q）→ 选中单位（死亡统计仅本地玩家） */
 }
 
 /* ---------------------------------------------------------------------------
@@ -5596,9 +5630,9 @@ static void DdhRefreshHotkeys(void)
     if (g_ddhHkReadAt && now - g_ddhHkReadAt < 3000u) return;
     g_ddhHkReadAt = now ? now : 1u;
     g_ddhHkTilde = DdhReadHotkey("hotkey_tilde", 0, VK_OEM_3);
-    g_ddhHkRecord = DdhReadHotkey("hotkey_record", MOD_CONTROL | MOD_ALT, 'R');
+    g_ddhHkRecord = DdhReadHotkey("hotkey_record", MOD_CONTROL | MOD_ALT, 'R');   /* 记录选中单位（不变） */
     g_ddhHkCancel = DdhReadHotkey("hotkey_cancel", MOD_CONTROL | MOD_ALT, 'S');
-    g_ddhHkQuery = DdhReadHotkey("hotkey_query", MOD_CONTROL | MOD_ALT, 'Q');
+    g_ddhHkQuery = DdhReadHotkey("hotkey_query", MOD_CONTROL | MOD_ALT, 'Q');      /* 选中单位（死亡统计仅本地玩家） */
     g_ddhHkSelftest = DdhReadHotkey("hotkey_selftest", MOD_CONTROL | MOD_ALT, 'M');
     if (InterlockedIncrement(&g_ddhHkLogged) == 1)
     {
@@ -5608,7 +5642,7 @@ static void DdhRefreshHotkeys(void)
         DdhHotkeyName(&g_ddhHkCancel, s, sizeof(s));
         DdhHotkeyName(&g_ddhHkQuery, q, sizeof(q));
         DdhHotkeyName(&g_ddhHkSelftest, m, sizeof(m));
-        LogLine("热键：改键生效 展开/隐藏=%s 记录=%s 取消=%s 统计=%s 自检=%s（支持单键，聊天时不触发）",
+        LogLine("热键：改键生效 展开/隐藏=%s 记录=%s 取消=%s 选中=%s 自检=%s（支持单键，聊天时不触发）",
                 t, r, s, q, m);
     }
 }
@@ -5667,6 +5701,7 @@ static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             if (DdhHotkeyMatches(&g_ddhHkRecord, wp))
             {
+                /* hotkey_record（默认 Ctrl+Alt+R）保持原行为：记录选中单位。 */
                 InterlockedExchange(&g_ddhPendR, 1);
                 __try { DdhProcessPending(); }
                 __except (EXCEPTION_EXECUTE_HANDLER)
@@ -5687,11 +5722,12 @@ static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             if (DdhHotkeyMatches(&g_ddhHkQuery, wp))
             {
+                /* hotkey_query（默认 Ctrl+Alt+Q）改为选中单位：死亡统计仅发给本地玩家。 */
                 InterlockedExchange(&g_ddhPendQ, 1);
                 __try { DdhProcessPending(); }
                 __except (EXCEPTION_EXECUTE_HANDLER)
                 {
-                    LogLine("热键：统计动作异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+                    LogLine("热键：选中动作异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
                 }
                 return 0;
             }
@@ -5918,16 +5954,23 @@ static void DdhProcessDeferred(void)
 
     __try
     {
-        if (InterlockedExchange(&g_ddhDeferKind, 0) != 0)
+        const LONG deferKind = InterlockedExchange(&g_ddhDeferKind, 0);
+        if (deferKind != 0)
         {
             if (InterlockedCompareExchange(&g_ddhAutoSend, 0, 0) == 0)
             {
                 if (InterlockedIncrement(&g_ddhSendSkipLogged) <= 10)
-                    LogLine("结算广播：自动发送=关，本次不发送（长度 %u；统计仍在继续）",
+                    LogLine("统计消息：自动发送=关，本次不发送（长度 %u；统计仍在继续）",
                             (unsigned)strlen(g_ddhDeferText));
+            }
+            else if (deferKind == 2)
+            {
+                /* Q 选中的单位死亡：统计消息只发给本地玩家，不走公共聊天广播。 */
+                DdhDeliverLocalText(g_ddhDeferText, 10.0f);
             }
             else
             {
+                /* R 记录单位：保持原行为（直投聊天广播，失败兜底本机显示）。 */
                 DdhDeliverText(g_ddhDeferText);
             }
             g_ddhDeferText[0] = 0;
@@ -5935,7 +5978,7 @@ static void DdhProcessDeferred(void)
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        LogLine("结算广播失败：处理待发结算异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+        LogLine("统计消息发送失败：处理待发统计异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
     }
 
     __try
