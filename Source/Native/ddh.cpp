@@ -3013,8 +3013,7 @@ struct DdhTrack
     uint32_t   hits;
     uint32_t   startMs;
     uint32_t   srcCount;
-    uint32_t   dead;        /* 1 = 已经广播过死亡，等它复活再重新统计 */
-    uint32_t   localOnly;   /* 1 = Q 选中：死亡统计只发给本地玩家；0 = R 原流程 */
+    uint32_t   localOnly;   /* 1 = Q 选中：死亡统计只发给本地玩家；0 = R 发送给盟友 */
     float      maxHit;
     double     raw, engine, map, net;
     char       label[96];   /* �?R 时查好的“名�?�?�?*/
@@ -4727,29 +4726,19 @@ static void DdhTrackEvent(const DdhEvent* e)
     /* 阵亡总结按“本地玩家英雄”自动统计，不依赖 Ctrl+Alt+Q 记录单位。 */
     DdhSelfSummaryEvent(e);
 
-    /* S 取消后 unit=0：伤害事件不再进入受击累计。下一次 R 再开启。 */
+    /* S 取消或记录单位死亡后 unit=0：伤害事件不再进入受击累计。下一次 R/Q 再开启。 */
     if (!g_ddhTrack.unit) return;
 
     DdhGlobalAdd(e);
 
     if (!e->victim || e->victim != g_ddhTrack.unit) return;
 
-    if (g_ddhTrack.dead)
+    /* 原记录单位已消失、对象地址被其他类型单位复用：立即终止统计，避免误触发。 */
+    if (g_ddhTrack.code && e->victimCode && e->victimCode != g_ddhTrack.code)
     {
-        /* 已经广播过死亡：等它复活（后血回到 > 0）再重新开一份统�?*/
-        if (e->hpValid && e->hpAfter > 0.0f)
-        {
-            const uint32_t unit = e->victim;
-            const uint32_t code = e->victimCode;
-            const uint32_t localOnly = g_ddhTrack.localOnly;
-            memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
-            g_ddhTrack.unit      = unit;
-            g_ddhTrack.code      = code;
-            g_ddhTrack.startMs   = GetTickCount();
-            g_ddhTrack.localOnly = localOnly;
-            DdhUnitLabelSafe(unit, code, g_ddhTrack.label, sizeof(g_ddhTrack.label));
-            LogLine("热键：记录单位复活（0x%08X），统计已重置，继续跟踪", unit);
-        }
+        LogLine("热键：记录单位 0x%08X 的类型码已变化（0x%08X != 0x%08X），统计终止",
+                e->victim, e->victimCode, g_ddhTrack.code);
+        memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
         return;
     }
 
@@ -4816,20 +4805,27 @@ static void DdhTrackEvent(const DdhEvent* e)
        别在聊天频道里刷一条空消息。*/
     if (e->hpValid && e->hpAfter <= 0.0f)
     {
-        g_ddhTrack.dead = 1;
+        const uint32_t victim = e->victim;
+        const uint32_t localOnly = g_ddhTrack.localOnly;
+        const uint32_t hits = g_ddhTrack.hits;
         DdhBuildTrackText(g_ddhDeferText, sizeof(g_ddhDeferText), 1);
         if (g_ddhDeferText[0])
         {
-            g_ddhDeferKind = g_ddhTrack.localOnly ? 2 : 1;
+            g_ddhDeferKind = localOnly ? 2 : 1;
             LogLine("热键：记录单位 0x%08X 死亡（后血 %.2f），【伤害】已排队（本层伤害函数退出后%s）",
-                    e->victim, (double)e->hpAfter,
-                    g_ddhTrack.localOnly ? "仅发给本地玩家" : "发送");
+                    victim, (double)e->hpAfter,
+                    localOnly ? "仅发给本地玩家" : "发送给盟友");
         }
         else
         {
-            LogLine("热键：记录单位当前血量 %.2f（开始累计它的受击）",
-                    e->victim, (double)e->hpAfter);
+            LogLine("热键：记录单位 0x%08X 死亡（后血 %.2f），没有可发送的来源占比",
+                    victim, (double)e->hpAfter);
         }
+        /* 死亡即终止统计：清空记录状态；之后该单位复活或地址被其他单位复用，
+           都不得再累计受击、也不得再触发统计消息。 */
+        memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
+        LogLine("热键：记录单位 0x%08X 已死亡（%u 次受击），统计终止（下一次 R 或 Q 可重新记录）",
+                victim, (unsigned)hits);
     }
 }
 
@@ -5131,7 +5127,12 @@ static void DdhDoRecord(int localOnly)
     if (ReadUnitHp(unit, &hp))
     {
         if (hp <= 0.0f)
-            LogLine("热键：记录单位当前血量 %.2f（已死亡/空壳），统计要等它复活后才有数据", (double)hp);
+        {
+            /* 选中的已经是死亡/空壳单位：按终止规则不开始统计。 */
+            LogLine("热键：记录单位 0x%08X 当前血量 %.2f（已死亡/空壳），不开始统计",
+                    unit, (double)hp);
+            memset(&g_ddhTrack, 0, sizeof(g_ddhTrack));
+        }
         else
             LogLine("热键：记录单位当前血量 %.2f（开始累计它的受击）", (double)hp);
     }
