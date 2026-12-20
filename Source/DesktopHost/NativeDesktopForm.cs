@@ -53,6 +53,7 @@ internal sealed class NativeDesktopForm : Form
     private readonly Button _eventNext;
 
     private readonly Dictionary<long, SettlementRow> _settlementRows = new();
+    private readonly Dictionary<uint, UnitRow> _unitRows = new();
 
     private string _sessionId = "";
     private string _activeSessionId = "";
@@ -238,7 +239,17 @@ internal sealed class NativeDesktopForm : Form
             Col("类型码", 92), Col("单位名称（称谓）", 210), Col("最小攻击力", 90),
             Col("最大攻击力", 90), Col("攻击范围", 80), Col("护甲", 60),
             Col("攻击速度", 80), Col("攻击间隔", 80), Col("攻击频率", 80),
-            Col("蝗虫", 54), Col("镜像", 54), Col("玩家", 72), Col("地址", 100));
+            Col("单位总伤害", 96), Col("蝗虫", 54), Col("镜像", 54), Col("玩家", 72),
+            Col("地址", 100));
+        _unitGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex < 0) return;
+            if (_unitGrid.Rows[e.RowIndex].Tag is long addr &&
+                _unitRows.TryGetValue((uint)addr, out UnitRow? unit))
+            {
+                ShowUnitDetail(unit);
+            }
+        };
 
         _settlePageLabel = MakePageLabel();
         _settlePrev = MakeButton("上一页");
@@ -699,6 +710,7 @@ internal sealed class NativeDesktopForm : Form
         string term = (_query ?? "").Trim().ToLowerInvariant();
         _unitGrid.SuspendLayout();
         _unitGrid.Rows.Clear();
+        _unitRows.Clear();
         foreach (UnitRow row in units)
         {
             if (row.OwnerSlot >= 12) continue;
@@ -732,11 +744,13 @@ internal sealed class NativeDesktopForm : Form
                 speed,
                 interval,
                 frequency,
+                Compact(row.TotalDamage),
                 row.Locust ? "是" : "否",
                 row.Illusion ? "是" : "否",
                 PlayerLabel(row.OwnerSlot),
                 $"0x{row.Addr:X8}");
             _unitGrid.Rows[index].Tag = (long)row.Addr;
+            _unitRows[row.Addr] = row;
         }
         _unitGrid.ResumeLayout();
         RestoreSelection(_unitGrid, selected);
@@ -752,6 +766,29 @@ internal sealed class NativeDesktopForm : Form
                 SnapshotReader.ReadSettlementDetail(DdhEventDb.FixedPath, session, seq, 0));
             if (IsDisposed) return;
             using var dialog = new DetailDialog(row, detail);
+            dialog.ShowDialog(this);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) _statusLabel.Text = "读取伤害构成失败：" + ex.Message;
+        }
+    }
+
+    private async void ShowUnitDetail(UnitRow unit)
+    {
+        string session = _activeSessionId;
+        try
+        {
+            UnitDetail detail = await Task.Run(() =>
+                SnapshotReader.ReadUnitDetail(
+                    DdhEventDb.FixedPath, session, unit.TypeCode, unit.Illusion, 0));
+            if (IsDisposed) return;
+            string title = "伤害构成 · " +
+                Cell(UnitIdentity(unit.Name, unit.Title, unit.TypeCode, unit.Illusion));
+            string meta = detail.Error.Length > 0
+                ? detail.Error
+                : $"总伤害 {N(unit.TotalDamage)} · 笔数 {detail.EventCount}";
+            using var dialog = new DetailDialog(title, meta, detail.Rows);
             dialog.ShowDialog(this);
         }
         catch (Exception ex)
@@ -900,6 +937,16 @@ internal sealed class NativeDesktopForm : Form
     private sealed class DetailDialog : Form
     {
         public DetailDialog(SettlementRow row, SettlementDetail detail)
+            : this("伤害构成 · " + UnitLabel(row),
+                detail.Error.Length > 0
+                    ? detail.Error
+                    : $"死亡 {row.DiedAt} · 总伤害 {N(row.TotalDamage)} · 笔数 {row.Hits} · " +
+                      $"最大单次 {N(row.MaxHit)} · 最惨1秒 {N(row.Peak1s)}",
+                detail.Rows)
+        {
+        }
+
+        public DetailDialog(string titleText, string metaText, List<BreakdownRow> rows)
         {
             Text = "伤害构成";
             StartPosition = FormStartPosition.CenterParent;
@@ -918,13 +965,9 @@ internal sealed class NativeDesktopForm : Form
                 Padding = new Padding(14, 0, 0, 0),
                 ForeColor = Gold,
                 Font = new Font("Microsoft YaHei UI", 13.0f, FontStyle.Bold),
-                Text = "伤害构成 · " + UnitLabel(row),
+                Text = titleText,
                 BackColor = PanelBack,
             };
-            string metaText = detail.Error.Length > 0
-                ? detail.Error
-                : $"死亡 {row.DiedAt} · 总伤害 {N(row.TotalDamage)} · 笔数 {row.Hits} · " +
-                  $"最大单次 {N(row.MaxHit)} · 最惨1秒 {N(row.Peak1s)}";
             var meta = new Label
             {
                 Dock = DockStyle.Top,
@@ -984,7 +1027,7 @@ internal sealed class NativeDesktopForm : Form
                 new DataGridViewTextBoxColumn { HeaderText = "净掉血", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
                 new DataGridViewTextBoxColumn { HeaderText = "占比", Width = 70, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
 
-            foreach (BreakdownRow item in detail.Rows)
+            foreach (BreakdownRow item in rows)
             {
                 grid.Rows.Add(
                     Cell(item.Source),

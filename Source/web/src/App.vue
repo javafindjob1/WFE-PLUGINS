@@ -35,10 +35,14 @@ const {
   settlementDetail,
   settlementDetailLoading,
   settlementDetailError,
+  unitDetail,
+  unitDetailLoading,
+  unitDetailError,
   command,
   requestSettlementPage,
   requestEventPage,
   requestSettlementDetail,
+  requestUnitDetail,
   requestHistory,
   loadHistory,
   resumeLive,
@@ -458,8 +462,14 @@ function loadSettlementPage(request: {
       />
       <UnitsPanel
         v-else
+        :key="snapshot.sessionId"
         :units="snapshot.units"
         :query="query"
+        :session-id="snapshot.sessionId"
+        :detail="unitDetail"
+        :detail-loading="unitDetailLoading"
+        :detail-error="unitDetailError"
+        @select-unit="requestUnitDetail"
       />
     </section>
 

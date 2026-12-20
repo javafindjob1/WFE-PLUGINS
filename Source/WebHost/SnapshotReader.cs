@@ -497,6 +497,7 @@ internal static class SnapshotReader
         SettlementSnapshot snapshot,
         string sessionId)
     {
+        int startIndex = snapshot.Units.Count;
         conn.Query(
             "SELECT addr,type_code,name,title,owner_slot,attack_range,damage_min,damage_max," +
             "attack_interval,armor,move_speed,sight_day,sight_night,acquire_range," +
@@ -532,6 +533,101 @@ internal static class SnapshotReader
                 });
             },
             out _);
+
+        /* 单位总伤害：该会话内同类型（类型码 + 镜像状态）单位作为受击方的
+           实际掉血总和，口径与伤害构成一致。 */
+        var totals = new Dictionary<string, double>(StringComparer.Ordinal);
+        conn.Query(
+            "SELECT lower(trim(victim_code))," +
+            "CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END,SUM(actual) " +
+            "FROM game_events WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 " +
+            "GROUP BY lower(trim(victim_code))," +
+            "CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END;",
+            new object?[] { sessionId },
+            row =>
+            {
+                string key = IdentityKey(row.GetString(0), row.GetInt32(1) != 0);
+                totals.TryGetValue(key, out double current);
+                totals[key] = current + row.GetDouble(2);
+            },
+            out _);
+        for (int i = startIndex; i < snapshot.Units.Count; i++)
+        {
+            UnitRow unit = snapshot.Units[i];
+            totals.TryGetValue(IdentityKey(unit.TypeCode, unit.Illusion), out double total);
+            unit.TotalDamage = total;
+        }
+    }
+
+    public static UnitDetail ReadUnitDetail(
+        string databasePath,
+        string requestedSessionId,
+        string typeCode,
+        bool illusion,
+        long requestId)
+    {
+        var result = new UnitDetail
+        {
+            RequestId = requestId,
+            TypeCode = typeCode ?? "",
+            Illusion = illusion,
+        };
+        if (!File.Exists(databasePath))
+        {
+            result.Error = "SQLite 文件尚未生成";
+            return result;
+        }
+        if (!Sqlite.Available)
+        {
+            result.Error = "winsqlite3.dll 不可用：" + Sqlite.Error;
+            return result;
+        }
+
+        using SqliteConnection? conn = SqliteConnection.Open(databasePath, out string error);
+        if (conn == null)
+        {
+            result.Error = "SQLite 打开失败：" + error;
+            return result;
+        }
+
+        string sessionId = requestedSessionId.Length > 0
+            ? requestedSessionId
+            : ReadLatestSession(conn);
+        result.SessionId = sessionId;
+        if (sessionId.Length == 0)
+        {
+            result.Error = "SQLite 中还没有对局会话";
+            return result;
+        }
+
+        var events = new List<DamageEventRow>();
+        conn.Query(
+            "SELECT seq,wall_ms,victim,victim_code,victim_name,victim_owner," +
+            "source,source_code,source_name,source_owner,amount,engine,final,actual," +
+            "hp_before,hp_after,hp_valid,attack_type,damage_mask,is_physical,flag,depth," +
+            "final_flags,unit_flags FROM game_events " +
+            "WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 " +
+            "AND lower(trim(victim_code))=?2 " +
+            "AND (CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END)=?3 " +
+            "ORDER BY wall_ms,seq;",
+            new object?[]
+            {
+                sessionId,
+                (typeCode ?? "").Trim().ToLowerInvariant(),
+                illusion ? 1 : 0,
+            },
+            row => events.Add(ReadDamageEvent(row)),
+            out error);
+        if (error.Length > 0)
+        {
+            result.Error = "读取单位伤害明细失败：" + error;
+            return result;
+        }
+
+        ResolveEventNames(conn, sessionId, events);
+        result.EventCount = events.Count;
+        result.Rows = BuildBreakdown(events);
+        return result;
     }
 
     private static void ApplyCachedSettlementMetrics(

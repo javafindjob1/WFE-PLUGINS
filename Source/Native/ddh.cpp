@@ -2869,12 +2869,13 @@ static uint32_t RecordDamage(uint32_t victim, uint32_t infoPtr, uint32_t isPhysi
 
    消息口径（v11：聊天里只发来源占比，主段按用户要求不再显示）：
      记录单位（Ctrl+Alt+R）死亡后 -> 【伤害】雪狼80.0% 狼人20.0%
-       保持原行为：直投聊天发送，失败兜底本机显示。
+       改为发送给盟友：直投聊天时收件人=盟友（1），只有本地玩家与盟友能看到；
+       直投失败时兜底本机显示。
      选中单位（Ctrl+Alt+Q）死亡后 -> 【伤害】... 同上格式，但只通过
-       DisplayTimedTextToPlayer 显示给本地玩家，不公共聊天广播。
+       DisplayTimedTextToPlayer 显示给本地玩家，不进入聊天频道。
      占比 = 该来源净掉血 ÷ Σ净掉血（Σ净掉血 <= 0 时退回原始伤害口径，与主界面一致）。
    名字/时间/受击次数/净掉血/最大单次只留在界面和日志里（日志会原样打整条消息）。
-   Ctrl+Alt+Q / S 的反馈只在本机消息区（【已选中】/【已取消】…），不进公共聊天。
+   Ctrl+Alt+Q / S 的反馈只在本机消息区（【已选中】/【已取消】…），不进聊天频道。
    =========================================================================== */
 
 /* ---- 热键 ID：外部测试脚�?PostThreadMessage(WM_HOTKEY, 这个 id) 也能触发 ---- */
@@ -3819,12 +3820,12 @@ static void DdhInitChatDirect(void)
 
     for (int i = 0; i < 6; i++) *items[i].slot = g_modBase + items[i].rva;
     g_ddhChatOk = 1;
-    LogLine("结算广播：直投聊天已就绪（6 个地址序言全部通过；收件人=全部；由游戏自己发送）");
+    LogLine("结算广播：直投聊天已就绪（6 个地址序言全部通过；收件人由调用传入，伤害总结=盟友；由游戏自己发送）");
 }
 
-/* 直投：取聊天 UI 对象 -> clear_chat / set_recipient(全部) -> SetText(UTF-8)
-   -> 让游戏窗口过程收到一次回车。成功返�?1�?*/
-static int DdhChatDirectSend(const char* utf8, char* why, size_t whyCap)
+/* 直投：取聊天 UI 对象 -> clear_chat / set_recipient(recipient) -> SetText(UTF-8)
+   -> 让游戏窗口过程收到一次回车。recipient：0=全部 1=盟友 2=观察者。成功返�?1�?*/
+static int DdhChatDirectSend(const char* utf8, uint32_t recipient, char* why, size_t whyCap)
 {
     if (!g_ddhChatOk)
     {
@@ -3853,7 +3854,7 @@ static int DdhChatDirectSend(const char* utf8, char* why, size_t whyCap)
         {
             ((fn_ddh_thiscall1_t)(uintptr_t)g_ddhChatClear)((void*)(uintptr_t)ui, NULL, 0);
             ((fn_ddh_thiscall1_t)(uintptr_t)g_ddhChatClear)((void*)(uintptr_t)ui, NULL, 1);
-            ((fn_ddh_thiscall1_t)(uintptr_t)g_ddhChatSetRecip)((void*)(uintptr_t)ui, NULL, 0);
+            ((fn_ddh_thiscall1_t)(uintptr_t)g_ddhChatSetRecip)((void*)(uintptr_t)ui, NULL, recipient);
             ((fn_ddh_settext_t)(uintptr_t)g_ddhChatSetText)((void*)(uintptr_t)ui, NULL, utf8);
             ((fn_ddh_wndproc_t)(uintptr_t)g_ddhChatWndProc)((void*)hwnd, WM_KEYDOWN, (uintptr_t)VK_RETURN, 0);
             ((fn_ddh_wndproc_t)(uintptr_t)g_ddhChatWndProc)((void*)hwnd, WM_KEYUP,   (uintptr_t)VK_RETURN, 0);
@@ -4193,8 +4194,8 @@ static int DdhShowLocalText(const char* utf8)
 /* ---------------------------------------------------------------------------
    本机提示（热键反馈与本地统计消息）：只调一次 DisplayTimedTextToPlayer，
    别的玩家看不到。
-   为什么不走 DdhDeliverText：那条路是直投公共聊天（收件人=全部），
-   热键反馈和已记录单位的死亡统计只应给本地玩家看，不能广播。
+   为什么不走 DdhDeliverText：那条路是直投聊天频道（R 伤害总结发给盟友），
+   Q 选中单位的死亡统计只应给本地玩家看，不能发给其他玩家。
    --------------------------------------------------------------------------- */
 static volatile LONG g_toastLogCount = 0;
 
@@ -4269,10 +4270,11 @@ static void DdhDeliverLocalText(const char* textUtf8, float duration)
     DdhShowLocalPlayerTimed(utf8, duration);
 }
 
-/* 发送一�?*已经�?UTF-8** 的消息：先直投广播，失败再兜底本机显示。只在游戏线程调用�?
-   v10：这里不再做“整�?GBK→UTF-8”（那正是名字乱码的根源）——中文标签在组消息时
-   已经转成 UTF-8，单位名是引擎给的原字节，见 DdhAppendLabel / DdhAppendUnitName�?*/
-static void DdhDeliverText(const char* textUtf8)
+/* 发送一�?*已经�?UTF-8** 的消息：先直投聊天（收件人由调用传入），失败再兜底本机显示。
+   只在游戏线程调用。v10：这里不再做“整�?GBK→UTF-8”（那正是名字乱码的根源）——
+   中文标签在组消息时已经转成 UTF-8，单位名是引擎给的原字节，
+   见 DdhAppendLabel / DdhAppendUnitName。recipient：0=全部 1=盟友 2=观察者。 */
+static void DdhDeliverText(const char* textUtf8, uint32_t recipient)
 {
     if (!textUtf8 || !textUtf8[0]) return;
 
@@ -4287,17 +4289,19 @@ static void DdhDeliverText(const char* textUtf8)
        顺带写下本条名字走的是哪条路（原�?UTF-8 几个 / GBK 回退几个）�?*/
     if (InterlockedIncrement(&g_ddhMsgLogCount) <= 60)
     {
-        LogLine("结算广播：消息（UTF-8 %u 字节；名字 原样UTF-8 %d 个 / GBK回退 %d 个）=%s",
+        LogLine("结算广播：消息（收件人=%s，UTF-8 %u 字节；名字 原样UTF-8 %d 个 / GBK回退 %d 个）=%s",
+                recipient == 1u ? "盟友" : (recipient == 0u ? "全部" : "其他"),
                 len, g_msgNameRawUtf8, g_msgNameGbkFallback, utf8);
     }
 
     DdhInitChatDirect();
 
     char why[192] = { 0 };
-    if (DdhChatDirectSend(utf8, why, sizeof(why)))
+    if (DdhChatDirectSend(utf8, recipient, why, sizeof(why)))
     {
         if (InterlockedIncrement(&g_ddhSendOkCount) <= 100)
-            LogLine("结算广播：已发送（长度 %u）", len);
+            LogLine("结算广播：已发送（长度 %u，收件人=%s）", len,
+                    recipient == 1u ? "盟友" : (recipient == 0u ? "全部" : "其他"));
         return;
     }
 
@@ -4809,7 +4813,7 @@ static void DdhTrackEvent(const DdhEvent* e)
     /* 死亡：后血 <= 0 且本层前血 > 0（hpValid 就是这么定义的）。只排一次，发送在
        最外层伤害函数退出后（DdhProcessDeferred），避免在引擎扣血过程中调聊天函数�?
        v11：消息只发【伤害】来源占比（主段按用户要求不再发）。没有来源构成就干脆不发�?
-       别在公共聊天里刷一条空消息�?*/
+       别在聊天频道里刷一条空消息。*/
     if (e->hpValid && e->hpAfter <= 0.0f)
     {
         g_ddhTrack.dead = 1;
@@ -5196,7 +5200,7 @@ static void DdhDoQuery(void)
         LogLine("查看统计：%s", text);
     }
 
-    DdhDeliverText(text);
+    DdhDeliverText(text, 1u);
 }
 
 /* 待办热键（只在游戏线程调用） */
@@ -5967,8 +5971,8 @@ static void DdhProcessDeferred(void)
             }
             else
             {
-                /* R 记录单位：保持原行为（直投聊天广播，失败兜底本机显示）。 */
-                DdhDeliverText(g_ddhDeferText);
+                /* R 记录单位：伤害总结发给盟友（直投聊天收件人=盟友，失败兜底本机显示）。 */
+                DdhDeliverText(g_ddhDeferText, 1u);
             }
             g_ddhDeferText[0] = 0;
         }

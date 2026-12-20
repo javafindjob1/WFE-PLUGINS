@@ -108,5 +108,6 @@ export const demoSnapshot: Snapshot = {
     illusion: Boolean(offset),
     locust: false,
     dead: offset === 1 && index > 1,
+    totalDamage: 1200 + index * 450 + offset * 150,
   }))),
 }

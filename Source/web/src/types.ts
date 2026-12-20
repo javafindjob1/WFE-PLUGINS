@@ -98,6 +98,7 @@ export interface UnitRow {
   illusion: boolean
   locust: boolean
   dead: boolean
+  totalDamage: number
 }
 
 export interface Snapshot {
@@ -214,6 +215,18 @@ export interface SettlementDetail {
   sessionId: string
   seq: number
   victim: number
+  eventCount: number
+  error: string
+  rows: BreakdownRow[]
+}
+
+export interface UnitDetail {
+  schemaVersion: number
+  type: 'unit-detail'
+  requestId: number
+  sessionId: string
+  typeCode: string
+  illusion: boolean
   eventCount: number
   error: string
   rows: BreakdownRow[]

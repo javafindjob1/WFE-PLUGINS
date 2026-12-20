@@ -12,6 +12,7 @@ import type {
   SettlementDetail,
   SettlementPage,
   Snapshot,
+  UnitDetail,
 } from './types'
 
 interface EventPageRequest {
@@ -72,6 +73,9 @@ export function useSnapshot() {
   const settlementDetail = ref<SettlementDetail | null>(null)
   const settlementDetailLoading = ref(false)
   const settlementDetailError = ref('')
+  const unitDetail = ref<UnitDetail | null>(null)
+  const unitDetailLoading = ref(false)
+  const unitDetailError = ref('')
   const windowMaximized = ref(false)
   const settings = ref<AppSettings | null>(null)
   const logs = ref<LogLine[]>([])
@@ -84,6 +88,7 @@ export function useSnapshot() {
   let nextSettlementRequestId = 0
   let nextEventRequestId = 0
   let nextDetailRequestId = 0
+  let nextUnitDetailRequestId = 0
 
   const post = (message: unknown) => {
     window.chrome?.webview?.postMessage(message)
@@ -149,6 +154,13 @@ export function useSnapshot() {
       settlementDetail.value = value as SettlementDetail
       settlementDetailError.value = value.error ?? ''
       settlementDetailLoading.value = false
+      return
+    }
+    if (value.type === 'unit-detail') {
+      if (value.requestId !== nextUnitDetailRequestId) return
+      unitDetail.value = value as UnitDetail
+      unitDetailError.value = value.error ?? ''
+      unitDetailLoading.value = false
       return
     }
     if (value.schemaVersion !== 1) return
@@ -234,6 +246,24 @@ export function useSnapshot() {
     })
   }
 
+  const requestUnitDetail = (request: {
+    sessionId: string
+    typeCode: string
+    illusion: boolean
+  }) => {
+    const requestId = ++nextUnitDetailRequestId
+    unitDetailLoading.value = true
+    unitDetailError.value = ''
+    post({
+      type: 'dss-command',
+      action: 'unit-detail',
+      requestId,
+      sessionId: request.sessionId,
+      typeCode: request.typeCode,
+      illusion: request.illusion,
+    })
+  }
+
   const requestHistory = () => command('history-list')
   const loadHistory = (sessionId: string) => command('history-load', { sessionId })
   const resumeLive = () => command('resume-live')
@@ -298,10 +328,14 @@ export function useSnapshot() {
     settlementDetail,
     settlementDetailLoading,
     settlementDetailError,
+    unitDetail,
+    unitDetailLoading,
+    unitDetailError,
     command,
     requestSettlementPage,
     requestEventPage,
     requestSettlementDetail,
+    requestUnitDetail,
     requestHistory,
     loadHistory,
     resumeLive,

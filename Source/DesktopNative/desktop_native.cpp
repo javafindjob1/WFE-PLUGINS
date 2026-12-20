@@ -275,6 +275,7 @@ struct UnitRow {
     bool illusion = false;
     bool dead = false;
     bool locust = false;
+    double totalDamage = 0;
 };
 
 struct HistoryRec {
@@ -320,6 +321,8 @@ std::vector<UnitRow> g_unitView;
 std::vector<HistoryRec> g_historyRows;
 std::vector<DetailRow> g_breakdown;
 long long g_breakdownSeq = -1;
+std::wstring g_unitSelKey;   // 战场单位页当前选中单位（类型码 + 镜像状态），刷新后据此恢复选中
+bool g_unitRestoring = false; // FillUnits 恢复选中时不触发重复的伤害构成加载
 
 const wchar_t* kLanguageCodes[9] = {
     L"CN", L"EN", L"RU", L"SE", L"DE", L"VN", L"KR", L"ES", L"PT"
@@ -1157,6 +1160,8 @@ bool LoadEvents(const std::wstring& session, const std::wstring& query,
     return true;
 }
 
+std::wstring IdentityKey(const std::wstring& code, bool illusion);
+
 bool LoadUnits(const std::wstring& session, std::vector<UnitRow>& rows) {
     const char* sql =
         "SELECT addr,type_code,name,title,owner_slot,attack_range,damage_min,damage_max,"
@@ -1191,6 +1196,30 @@ bool LoadUnits(const std::wstring& session, std::vector<UnitRow>& rows) {
         rows.push_back(row);
     }
     sqlite3_finalize(stmt);
+
+    /* 单位总伤害：该会话内同类型（按类型码 + 镜像状态）单位作为受击方的
+       实际掉血总和，口径与伤害构成一致（hp_valid=1 且 actual>0.005）。 */
+    std::map<std::wstring, double> totals;
+    sqlite3_stmt* totalStmt = nullptr;
+    const char* totalSql =
+        "SELECT lower(trim(victim_code)),"
+        "CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END,SUM(actual) "
+        "FROM game_events WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 "
+        "GROUP BY lower(trim(victim_code)),"
+        "CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END;";
+    if (Prepare(totalSql, &totalStmt)) {
+        BindText(totalStmt, 1, session);
+        while (sqlite3_step(totalStmt) == SQLITE_ROW) {
+            std::wstring code = ColText(totalStmt, 0);
+            bool illusion = sqlite3_column_int(totalStmt, 1) != 0;
+            totals[IdentityKey(code, illusion)] += sqlite3_column_double(totalStmt, 2);
+        }
+        sqlite3_finalize(totalStmt);
+    }
+    for (UnitRow& row : rows) {
+        auto found = totals.find(IdentityKey(row.code, row.illusion));
+        row.totalDamage = found == totals.end() ? 0.0 : found->second;
+    }
     return true;
 }
 
@@ -1502,6 +1531,7 @@ const NativeColumn kUnitColumns[] = {
     { L"columns.attackSpeed", 80 },
     { L"columns.attackInterval", 80 },
     { L"columns.attackFrequency", 80 },
+    { L"columns.unitTotalDamage", 100 },
     { L"columns.locust", 54 },
     { L"columns.illusion", 54 },
     { L"columns.player", 72 },
@@ -1971,10 +2001,11 @@ void Layout() {
         }
     }
 
-    int breakdownH = g_tab == 0 ? S(210) : 0;
+    int breakdownH = (g_tab == 0 || g_tab == 2) ? S(210) : 0;
     int breakdownY = bottom - breakdownH;
     int pagerY = (g_tab == 0 ? breakdownY : bottom) - S(36);
-    int listH = std::max(10, pagerY - listY - S(4));
+    int listBottom = g_tab == 2 ? breakdownY : pagerY;
+    int listH = std::max(10, listBottom - listY - S(4));
     for (HWND list : g_lists) {
         MoveWindow(list, listX, listY, listW, listH, TRUE);
     }
@@ -1982,7 +2013,7 @@ void Layout() {
     MoveWindow(g_pageLabel, listX + S(8), pagerY + S(6), S(380), S(24), TRUE);
     MoveWindow(g_prev, listX + listW - S(190), pagerY, S(86), S(26), TRUE);
     MoveWindow(g_next, listX + listW - S(98), pagerY, S(86), S(26), TRUE);
-    if (g_tab == 0) {
+    if (g_tab == 0 || g_tab == 2) {
         MoveWindow(g_bdTitle, listX + S(10), breakdownY + S(6), S(260), S(24), TRUE);
         MoveWindow(g_bdMeta, listX + S(280), breakdownY + S(6), listW - S(296), S(24), TRUE);
         MoveWindow(g_bdList, listX + S(8), breakdownY + S(36), listW - S(16),
@@ -1993,6 +2024,8 @@ void Layout() {
 
 void UpdatePager();
 void LoadBreakdown(long long seq);
+void LoadUnitBreakdown(const UnitRow& unit);
+const UnitRow* SelectedUnitRow();
 void FillBreakdownList();
 
 void ShowTab(int tab) {
@@ -2003,7 +2036,7 @@ void ShowTab(int tab) {
         InvalidateRect(g_nav[i], nullptr, TRUE);
     }
     for (HWND wnd : { g_bdTitle, g_bdMeta, g_bdList }) {
-        if (wnd) ShowWindow(wnd, tab == 0 ? SW_SHOW : SW_HIDE);
+        if (wnd) ShowWindow(wnd, (tab == 0 || tab == 2) ? SW_SHOW : SW_HIDE);
     }
     Layout();
     UpdatePager();
@@ -2015,6 +2048,23 @@ void ShowTab(int tab) {
         item.iItem = selected;
         if (ListView_GetItem(g_lists[0], &item)) {
             LoadBreakdown((long long)item.lParam);
+        }
+    } else if (tab == 2) {
+        if (g_unitView.empty()) {
+            g_breakdown.clear();
+            FillBreakdownList();
+            SetWindowTextW(g_bdMeta, L"");
+        } else {
+            const UnitRow* unit = SelectedUnitRow();
+            if (!unit) {
+                g_unitRestoring = true;
+                ListView_SetItemState(g_lists[2], 0,
+                    LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                g_unitRestoring = false;
+                g_unitSelKey = IdentityKey(g_unitView[0].code, g_unitView[0].illusion);
+                unit = &g_unitView[0];
+            }
+            LoadUnitBreakdown(*unit);
         }
     }
 }
@@ -2146,6 +2196,7 @@ void FillUnits() {
     SendMessageW(g_lists[2], WM_SETREDRAW, FALSE, 0);
     HWND list = g_lists[2];
     ListView_DeleteAllItems(list);
+    int selectIndex = -1;
     for (const UnitRow& row : g_unitView) {
         LVITEMW item = {};
         item.mask = LVIF_TEXT | LVIF_PARAM;
@@ -2176,14 +2227,29 @@ void FillUnits() {
             frequency = CompactNum(capped / row.attackInterval);
         }
         ListView_SetItemText(list, index, 8, (LPWSTR)frequency.c_str());
+        std::wstring totalDamage = CompactNum(row.totalDamage);
+        ListView_SetItemText(list, index, 9, (LPWSTR)totalDamage.c_str());
         std::wstring yes = Tr(L"common.yes");
         std::wstring no = Tr(L"common.no");
-        ListView_SetItemText(list, index, 9, (LPWSTR)(row.locust ? yes.c_str() : no.c_str()));
-        ListView_SetItemText(list, index, 10, (LPWSTR)(row.illusion ? yes.c_str() : no.c_str()));
+        ListView_SetItemText(list, index, 10, (LPWSTR)(row.locust ? yes.c_str() : no.c_str()));
+        ListView_SetItemText(list, index, 11, (LPWSTR)(row.illusion ? yes.c_str() : no.c_str()));
         std::wstring player = PlayerText(row.owner);
-        ListView_SetItemText(list, index, 11, (LPWSTR)player.c_str());
+        ListView_SetItemText(list, index, 12, (LPWSTR)player.c_str());
         std::wstring addr = Fmt(L"0x%08X", row.addr);
-        ListView_SetItemText(list, index, 12, (LPWSTR)addr.c_str());
+        ListView_SetItemText(list, index, 13, (LPWSTR)addr.c_str());
+        if (selectIndex < 0 && !g_unitSelKey.empty() &&
+            IdentityKey(row.code, row.illusion) == g_unitSelKey)
+            selectIndex = index;
+    }
+    if (selectIndex < 0 && !g_unitView.empty()) {
+        selectIndex = 0;
+        g_unitSelKey = IdentityKey(g_unitView[0].code, g_unitView[0].illusion);
+    }
+    if (selectIndex >= 0) {
+        g_unitRestoring = true;
+        ListView_SetItemState(list, selectIndex,
+            LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        g_unitRestoring = false;
     }
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(list, nullptr, TRUE);
@@ -2223,45 +2289,10 @@ void FillBreakdownList() {
     InvalidateRect(list, nullptr, TRUE);
 }
 
-void LoadBreakdown(long long seq) {
-    g_breakdownSeq = seq;
-    g_breakdown.clear();
-    if (!g_bdList) return;
-    const Settlement* settle = nullptr;
-    for (const Settlement& row : g_settlements) {
-        if (row.seq == seq) { settle = &row; break; }
-    }
-    if (!settle) {
-        SetWindowTextW(g_bdMeta, L"");
-        FillBreakdownList();
-        return;
-    }
-    SetWindowTextW(g_bdMeta,
-        CellText(UnitLabelText(settle->name, settle->code, settle->victim)).c_str());
-
-    std::string sql =
-        "SELECT source,source_code,source_name,amount,engine,final,actual,hp_before,"
-        "hp_after,hp_valid,attack_type,damage_mask,flag,final_flags,unit_flags "
-        "FROM game_events WHERE session_id=?1 AND victim=?2 "
-        "AND hp_valid=1 AND actual>0.005";
-    bool useTicks = settle->firstTick > 0 && settle->lastTick >= settle->firstTick;
-    if (useTicks) sql += " AND tick_ms>=?3 AND tick_ms<=?4";
-    else sql += " AND wall_ms<=?3";
-    sql += " ORDER BY wall_ms,seq;";
-    sqlite3_stmt* stmt = nullptr;
-    if (!Prepare(sql.c_str(), &stmt)) {
-        FillBreakdownList();
-        return;
-    }
-    BindText(stmt, 1, g_activeSession);
-    sqlite3_bind_int64(stmt, 2, (sqlite3_int64)settle->victim);
-    if (useTicks) {
-        sqlite3_bind_int64(stmt, 3, settle->firstTick);
-        sqlite3_bind_int64(stmt, 4, settle->lastTick);
-    } else {
-        sqlite3_bind_int64(stmt, 3, settle->wall);
-    }
-
+/* 伤害构成统一汇总：死亡结算和战场单位共用同一套分组/汇总/占比计算。
+   stmt 的筛选条件和 ORDER BY 由调用方绑定好。 */
+void BuildBreakdownFromStmt(sqlite3_stmt* stmt, const std::wstring& meta) {
+    SetWindowTextW(g_bdMeta, meta.c_str());
     std::vector<DetailRow> groups;
     std::vector<std::wstring> groupIdentities;
     std::map<std::wstring, size_t> groupIndex;
@@ -2381,6 +2412,88 @@ void LoadBreakdown(long long seq) {
     FillBreakdownList();
 }
 
+void LoadBreakdown(long long seq) {
+    g_breakdownSeq = seq;
+    g_breakdown.clear();
+    if (!g_bdList) return;
+    const Settlement* settle = nullptr;
+    for (const Settlement& row : g_settlements) {
+        if (row.seq == seq) { settle = &row; break; }
+    }
+    if (!settle) {
+        SetWindowTextW(g_bdMeta, L"");
+        FillBreakdownList();
+        return;
+    }
+
+    std::string sql =
+        "SELECT source,source_code,source_name,amount,engine,final,actual,hp_before,"
+        "hp_after,hp_valid,attack_type,damage_mask,flag,final_flags,unit_flags "
+        "FROM game_events WHERE session_id=?1 AND victim=?2 "
+        "AND hp_valid=1 AND actual>0.005";
+    bool useTicks = settle->firstTick > 0 && settle->lastTick >= settle->firstTick;
+    if (useTicks) sql += " AND tick_ms>=?3 AND tick_ms<=?4";
+    else sql += " AND wall_ms<=?3";
+    sql += " ORDER BY wall_ms,seq;";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql.c_str(), &stmt)) {
+        FillBreakdownList();
+        return;
+    }
+    BindText(stmt, 1, g_activeSession);
+    sqlite3_bind_int64(stmt, 2, (sqlite3_int64)settle->victim);
+    if (useTicks) {
+        sqlite3_bind_int64(stmt, 3, settle->firstTick);
+        sqlite3_bind_int64(stmt, 4, settle->lastTick);
+    } else {
+        sqlite3_bind_int64(stmt, 3, settle->wall);
+    }
+    BuildBreakdownFromStmt(stmt, CellText(
+        UnitLabelText(settle->name, settle->code, settle->victim)));
+}
+
+/* 战场单位页：按单位类型（类型码 + 镜像状态）汇总该会话内该单位作为受击方的
+   全部伤害事件，分组/汇总口径与死亡结算的伤害构成一致。 */
+void LoadUnitBreakdown(const UnitRow& unit) {
+    g_breakdownSeq = -1;
+    g_breakdown.clear();
+    if (!g_bdList) return;
+    std::string sql =
+        "SELECT source,source_code,source_name,amount,engine,final,actual,hp_before,"
+        "hp_after,hp_valid,attack_type,damage_mask,flag,final_flags,unit_flags "
+        "FROM game_events WHERE session_id=?1 "
+        "AND lower(trim(victim_code))=?2 "
+        "AND (CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END)=?3 "
+        "AND hp_valid=1 AND actual>0.005 ORDER BY wall_ms,seq;";
+    sqlite3_stmt* stmt = nullptr;
+    if (!Prepare(sql.c_str(), &stmt)) {
+        FillBreakdownList();
+        return;
+    }
+    BindText(stmt, 1, g_activeSession);
+    BindText(stmt, 2, LowerText(TrimText(unit.code)));
+    sqlite3_bind_int(stmt, 3, unit.illusion ? 1 : 0);
+    std::wstring identity = MirrorLabelHost(
+        UnitIdentityBase(unit.name, unit.title, unit.code), unit.illusion);
+    BuildBreakdownFromStmt(stmt, CellText(
+        UnitLabelText(identity, unit.code, unit.addr)));
+}
+
+const UnitRow* SelectedUnitRow() {
+    if (!g_lists[2]) return nullptr;
+    int index = ListView_GetNextItem(g_lists[2], -1, LVNI_SELECTED);
+    if (index < 0) return nullptr;
+    LVITEMW item = {};
+    item.mask = LVIF_PARAM;
+    item.iItem = index;
+    if (!ListView_GetItem(g_lists[2], &item)) return nullptr;
+    unsigned addr = (unsigned)item.lParam;
+    for (const UnitRow& row : g_unitView) {
+        if (row.addr == addr) return &row;
+    }
+    return nullptr;
+}
+
 void ReloadHistoryCombo() {
     g_historyRows.clear();
     g_historyRows = LoadHistory();
@@ -2442,6 +2555,7 @@ void RefreshAll(HWND hwnd) {
 
     std::wstring session = g_session;
     if (session.empty()) session = LatestSession();
+    if (g_activeSession != session) g_unitSelKey.clear();
     g_activeSession = session;
 
     if (session.empty()) {
@@ -2452,6 +2566,10 @@ void RefreshAll(HWND hwnd) {
         g_events.clear();
         g_units.clear();
         g_unitView.clear();
+        g_unitSelKey.clear();
+        g_breakdown.clear();
+        FillBreakdownList();
+        SetWindowTextW(g_bdMeta, L"");
         FillSettlements();
         FillEvents();
         FillUnits();
@@ -2522,6 +2640,23 @@ void RefreshAll(HWND hwnd) {
         g_breakdown.clear();
         FillBreakdownList();
         SetWindowTextW(g_bdMeta, L"");
+    }
+    if (g_tab == 2) {
+        const UnitRow* unit = SelectedUnitRow();
+        if (unit) {
+            LoadUnitBreakdown(*unit);
+        } else if (!g_unitView.empty()) {
+            g_unitRestoring = true;
+            ListView_SetItemState(g_lists[2], 0,
+                LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            g_unitRestoring = false;
+            g_unitSelKey = IdentityKey(g_unitView[0].code, g_unitView[0].illusion);
+            LoadUnitBreakdown(g_unitView[0]);
+        } else {
+            g_breakdown.clear();
+            FillBreakdownList();
+            SetWindowTextW(g_bdMeta, L"");
+        }
     }
     UpdatePager();
     UpdateStatusBar();
@@ -4080,6 +4215,25 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 item.iItem = change->iItem;
                 if (ListView_GetItem(g_lists[0], &item)) {
                     LoadBreakdown((long long)item.lParam);
+                }
+            }
+            return 0;
+        }
+        if (header->hwndFrom == g_lists[2] && header->code == LVN_ITEMCHANGED) {
+            NMLISTVIEW* change = (NMLISTVIEW*)lp;
+            if (!g_unitRestoring && (change->uChanged & LVIF_STATE) &&
+                (change->uNewState & LVIS_SELECTED) && change->iItem >= 0) {
+                LVITEMW item = {};
+                item.mask = LVIF_PARAM;
+                item.iItem = change->iItem;
+                if (ListView_GetItem(g_lists[2], &item)) {
+                    unsigned addr = (unsigned)item.lParam;
+                    for (const UnitRow& row : g_unitView) {
+                        if (row.addr != addr) continue;
+                        g_unitSelKey = IdentityKey(row.code, row.illusion);
+                        LoadUnitBreakdown(row);
+                        break;
+                    }
                 }
             }
             return 0;

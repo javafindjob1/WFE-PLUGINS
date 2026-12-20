@@ -151,6 +151,7 @@ internal sealed class UnitRow
     public bool Illusion { get; set; }
     public bool Locust { get; set; }
     public bool Dead { get; set; }
+    public double TotalDamage { get; set; }
 }
 
 internal sealed class EventPage
@@ -175,6 +176,19 @@ internal sealed class SettlementDetail
     public string SessionId { get; set; } = "";
     public long Seq { get; set; }
     public uint Victim { get; set; }
+    public int EventCount { get; set; }
+    public string Error { get; set; } = "";
+    public List<BreakdownRow> Rows { get; set; } = new();
+}
+
+internal sealed class UnitDetail
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string Type { get; set; } = "unit-detail";
+    public long RequestId { get; set; }
+    public string SessionId { get; set; } = "";
+    public string TypeCode { get; set; } = "";
+    public bool Illusion { get; set; }
     public int EventCount { get; set; }
     public string Error { get; set; } = "";
     public List<BreakdownRow> Rows { get; set; } = new();

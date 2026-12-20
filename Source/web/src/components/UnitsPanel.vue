@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { formatAddr, formatCompact, playerText, unitIdentity } from '../format'
+import { computed, ref, watch } from 'vue'
+import { formatAddr, formatCompact, formatFixed, playerText, unitIdentity } from '../format'
 import { t } from '../i18n'
-import type { UnitRow } from '../types'
+import type { UnitDetail, UnitRow } from '../types'
 
 const ATTACK_SPEED_FREQUENCY_CAP = 5
 
 const props = defineProps<{
   units: UnitRow[]
   query: string
+  sessionId: string
+  detail: UnitDetail | null
+  detailLoading: boolean
+  detailError: string
+}>()
+const emit = defineEmits<{
+  'select-unit': [value: { sessionId: string; typeCode: string; illusion: boolean }]
 }>()
 
 const filtered = computed(() => {
@@ -25,6 +32,57 @@ const filtered = computed(() => {
         .some(value => value.toLocaleLowerCase().includes(term))
     })
 })
+
+function unitKey(row: UnitRow): string {
+  return `${row.typeCode.trim().toUpperCase()}|${row.illusion ? 1 : 0}`
+}
+
+const selectedKey = ref<string | null>(null)
+
+watch(
+  filtered,
+  rows => {
+    if (selectedKey.value && rows.some(row => unitKey(row) === selectedKey.value)) return
+    selectedKey.value = rows[0] ? unitKey(rows[0]) : null
+  },
+  { immediate: true },
+)
+
+const selected = computed(() =>
+  filtered.value.find(row => unitKey(row) === selectedKey.value) ?? null,
+)
+
+const breakdownRows = computed(() => {
+  const row = selected.value
+  const detail = props.detail
+  if (!row || !detail) return []
+  if (detail.sessionId !== props.sessionId) return []
+  if (detail.typeCode.trim().toLowerCase() !== row.typeCode.trim().toLowerCase()) return []
+  if (detail.illusion !== row.illusion) return []
+  return detail.rows
+})
+
+watch(
+  [
+    () => props.sessionId,
+    selectedKey,
+    () => selected.value?.totalDamage ?? null,
+  ],
+  ([, key]) => {
+    const row = selected.value
+    if (!key || !row) return
+    emit('select-unit', {
+      sessionId: props.sessionId,
+      typeCode: row.typeCode,
+      illusion: row.illusion,
+    })
+  },
+  { immediate: true },
+)
+
+function selectRow(row: UnitRow) {
+  selectedKey.value = unitKey(row)
+}
 
 function positive(value: number): string {
   return value > 0 ? formatCompact(value) : '?'
@@ -58,6 +116,7 @@ function frequency(row: UnitRow): string {
               <th>{{ t('columns.attackSpeed') }}</th>
               <th>{{ t('columns.attackInterval') }}</th>
               <th>{{ t('columns.attackFrequency') }}</th>
+              <th>{{ t('columns.unitTotalDamage') }}</th>
               <th>{{ t('columns.locust') }}</th>
               <th>{{ t('columns.illusion') }}</th>
               <th>{{ t('columns.player') }}</th>
@@ -65,10 +124,15 @@ function frequency(row: UnitRow): string {
             </tr>
           </thead>
           <colgroup>
-            <col v-for="index in 13" :key="index" />
+            <col v-for="index in 14" :key="index" />
           </colgroup>
           <tbody>
-            <tr v-for="row in filtered" :key="`${row.addr}-${row.typeCode}`">
+            <tr
+              v-for="row in filtered"
+              :key="`${row.addr}-${row.typeCode}-${row.illusion ? 1 : 0}`"
+              :class="{ selected: selected && unitKey(row) === unitKey(selected) }"
+              @click="selectRow(row)"
+            >
               <td class="mono accent">{{ row.typeCode }}</td>
               <td class="identity-cell">{{ unitIdentity(row.name, row.title, row.typeCode, row.illusion) }}</td>
               <td class="number">{{ damageValue(row, row.damageMin) }}</td>
@@ -78,6 +142,7 @@ function frequency(row: UnitRow): string {
               <td class="number">{{ positive(row.attackSpeed) }}</td>
               <td class="number">{{ positive(row.attackInterval) }}</td>
               <td class="number">{{ frequency(row) }}</td>
+              <td class="number strong">{{ formatCompact(row.totalDamage) }}</td>
               <td>{{ t(row.locust ? 'common.yes' : 'common.no') }}</td>
               <td>{{ t(row.illusion ? 'common.yes' : 'common.no') }}</td>
               <td>{{ playerText(row.ownerSlot) }}</td>
@@ -90,6 +155,77 @@ function frequency(row: UnitRow): string {
           <div class="table-empty-message">
             <strong>{{ t('units.empty') }}</strong>
             <span>{{ t('units.emptyDescription') }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="detail-grid">
+      <div class="table-card breakdown-card">
+        <div class="section-heading compact-heading">
+          <div>
+            <span class="eyebrow">{{ t('breakdown.eyebrow') }}</span>
+            <h2>{{ t('breakdown.title') }}</h2>
+          </div>
+          <span class="selection-label" v-if="selected">
+            {{ unitIdentity(selected.name, selected.title, selected.typeCode, selected.illusion) }}
+          </span>
+        </div>
+
+        <div class="breakdown-body">
+          <div class="table-viewport">
+            <div class="table-scroll source-table-wrap">
+              <table class="data-table breakdown-table">
+              <thead>
+                <tr>
+                  <th>{{ t('columns.source') }}</th>
+                  <th>{{ t('columns.isAttack') }}</th>
+                  <th>{{ t('columns.isRanged') }}</th>
+                  <th>{{ t('columns.attackType') }}</th>
+                  <th>{{ t('columns.damageType') }}</th>
+                  <th>{{ t('columns.count') }}</th>
+                  <th>{{ t('columns.rawDamage') }}</th>
+                  <th>{{ t('columns.engineDamage') }}</th>
+                  <th>{{ t('columns.mapDamage') }}</th>
+                  <th>{{ t('columns.netDamage') }}</th>
+                  <th>{{ t('columns.percent') }}</th>
+                </tr>
+              </thead>
+              <colgroup>
+                <col v-for="index in 11" :key="index" />
+              </colgroup>
+              <tbody>
+                <tr
+                  v-for="(row, index) in breakdownRows"
+                  :key="`${row.source}-${row.isAttack}-${row.attackType}-${row.damageType}-${index}`"
+                  :class="{ 'summary-row': row.summary }"
+                >
+                  <td class="name-cell">{{ row.source }}</td>
+                  <td>{{ row.isAttack }}</td>
+                  <td>{{ row.isRanged }}</td>
+                  <td>{{ row.attackType }}</td>
+                  <td>{{ row.damageType }}</td>
+                  <td class="number">{{ row.count }}</td>
+                  <td class="number">{{ row.count > 0 ? formatFixed(row.raw, 2) : '?' }}</td>
+                  <td class="number">{{ row.engineValid ? formatFixed(row.engine, 2) : '?' }}</td>
+                  <td class="number">{{ row.effectiveValid ? formatFixed(row.effective, 2) : '?' }}</td>
+                  <td class="number strong">{{ row.netValid ? formatFixed(row.net, 2) : '?' }}</td>
+                  <td class="number percent-cell">{{ formatFixed(row.percent, 1) }}%</td>
+                </tr>
+              </tbody>
+              </table>
+            </div>
+            <div v-if="breakdownRows.length === 0" class="table-empty-overlay compact">
+              <div class="table-empty-message">
+                <span>
+                  {{
+                    detailLoading
+                      ? t('breakdown.loading')
+                      : detailError || t('units.breakdownEmpty')
+                  }}
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       </div>

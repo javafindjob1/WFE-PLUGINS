@@ -284,7 +284,7 @@ internal sealed class DesktopWindow : Form
             string action = root.TryGetProperty("action", out JsonElement actionElement)
                 ? actionElement.GetString() ?? ""
                 : "";
-            if (action is "settlement-page" or "event-page" or "settlement-detail")
+            if (action is "settlement-page" or "event-page" or "settlement-detail" or "unit-detail")
             {
                 RunDataCommand(root, action);
                 return;
@@ -573,6 +573,37 @@ internal sealed class DesktopWindow : Form
                         Page = Math.Max(0, page),
                         PageSize = Math.Max(50, pageSize),
                         Error = "读取事件页失败：" + ex.Message,
+                    };
+                }
+                PostMessage(result);
+            });
+            return;
+        }
+
+        if (action == "unit-detail")
+        {
+            string typeCode = JsonString(root, "typeCode");
+            bool illusion = JsonBool(root, "illusion");
+            Task.Run(() =>
+            {
+                UnitDetail result;
+                try
+                {
+                    result = SnapshotReader.ReadUnitDetail(
+                        DdhEventDb.FixedPath,
+                        sessionId,
+                        typeCode,
+                        illusion,
+                        requestId);
+                }
+                catch (Exception ex)
+                {
+                    result = new UnitDetail
+                    {
+                        RequestId = requestId,
+                        TypeCode = typeCode ?? "",
+                        Illusion = illusion,
+                        Error = "读取单位伤害明细失败：" + ex.Message,
                     };
                 }
                 PostMessage(result);

@@ -642,9 +642,15 @@ button {
   line-height: 1.55;
 }
 
-.events-panel,
+.events-panel {
+  height: 100%;
+}
+
 .units-panel {
   height: 100%;
+  display: grid;
+  grid-template-rows: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  gap: 7px;
 }
 
 .events-scroll,
@@ -804,7 +810,8 @@ button {
 }
 
 .settlement-table tbody tr.selected td:nth-child(-n + 2),
-.events-table tbody tr.selected td:nth-child(-n + 3) {
+.events-table tbody tr.selected td:nth-child(-n + 3),
+.units-table tbody tr.selected td:nth-child(-n + 2) {
   background: #3a321f;
   color: #f6e7c6;
 }
@@ -838,8 +845,12 @@ button {
 }
 
 .units-table {
-  min-width: 1420px;
+  min-width: 1520px;
   table-layout: fixed;
+}
+
+.units-table tbody tr {
+  cursor: pointer;
 }
 
 .units-table td {
