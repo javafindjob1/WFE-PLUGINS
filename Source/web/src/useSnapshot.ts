@@ -250,6 +250,7 @@ export function useSnapshot() {
     sessionId: string
     typeCode: string
     illusion: boolean
+    ownerSlot: number
   }) => {
     const requestId = ++nextUnitDetailRequestId
     unitDetailLoading.value = true
@@ -261,6 +262,7 @@ export function useSnapshot() {
       sessionId: request.sessionId,
       typeCode: request.typeCode,
       illusion: request.illusion,
+      ownerSlot: request.ownerSlot,
     })
   }
 

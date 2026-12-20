@@ -562,6 +562,7 @@ internal static class SnapshotReader
     public static UnitDetail ReadUnitDetail(
         string databasePath,
         string requestedSessionId,
+        int ownerSlot,
         string typeCode,
         bool illusion,
         long requestId)
@@ -571,6 +572,7 @@ internal static class SnapshotReader
             RequestId = requestId,
             TypeCode = typeCode ?? "",
             Illusion = illusion,
+            OwnerSlot = ownerSlot,
         };
         if (!File.Exists(databasePath))
         {
@@ -600,6 +602,8 @@ internal static class SnapshotReader
             return result;
         }
 
+        /* 选中单位所属玩家名下所有单位造成的伤害：按 source_owner 过滤，
+           分组仍按伤害来源 + 攻击构成，和死亡结算的伤害构成一致。 */
         var events = new List<DamageEventRow>();
         conn.Query(
             "SELECT seq,wall_ms,victim,victim_code,victim_name,victim_owner," +
@@ -607,15 +611,9 @@ internal static class SnapshotReader
             "hp_before,hp_after,hp_valid,attack_type,damage_mask,is_physical,flag,depth," +
             "final_flags,unit_flags FROM game_events " +
             "WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 " +
-            "AND lower(trim(source_code))=?2 " +
-            "AND (CASE WHEN (unit_flags & 4)<>0 THEN 1 ELSE 0 END)=?3 " +
+            "AND source_owner=?2 " +
             "ORDER BY wall_ms,seq;",
-            new object?[]
-            {
-                sessionId,
-                (typeCode ?? "").Trim().ToLowerInvariant(),
-                illusion ? 1 : 0,
-            },
+            new object?[] { sessionId, ownerSlot },
             row => events.Add(ReadDamageEvent(row)),
             out error);
         if (error.Length > 0)

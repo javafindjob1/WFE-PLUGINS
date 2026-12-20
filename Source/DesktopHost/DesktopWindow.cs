@@ -582,6 +582,7 @@ internal sealed class DesktopWindow : Form
 
         if (action == "unit-detail")
         {
+            int ownerSlot = (int)JsonLong(root, "ownerSlot", -1);
             string typeCode = JsonString(root, "typeCode");
             bool illusion = JsonBool(root, "illusion");
             Task.Run(() =>
@@ -592,6 +593,7 @@ internal sealed class DesktopWindow : Form
                     result = SnapshotReader.ReadUnitDetail(
                         DdhEventDb.FixedPath,
                         sessionId,
+                        ownerSlot,
                         typeCode,
                         illusion,
                         requestId);
@@ -603,6 +605,7 @@ internal sealed class DesktopWindow : Form
                         RequestId = requestId,
                         TypeCode = typeCode ?? "",
                         Illusion = illusion,
+                        OwnerSlot = ownerSlot,
                         Error = "读取单位伤害明细失败：" + ex.Message,
                     };
                 }

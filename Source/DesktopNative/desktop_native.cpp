@@ -323,7 +323,6 @@ std::vector<DetailRow> g_breakdown;
 long long g_breakdownSeq = -1;
 std::wstring g_unitSelKey;   // 战场单位页当前选中单位（类型码 + 镜像状态），刷新后据此恢复选中
 bool g_unitRestoring = false; // FillUnits 恢复选中时不触发重复的伤害构成加载
-bool g_bdUnitMode = false;    // 1 = 战场单位伤害构成（隐藏“伤害来源”列）；0 = 死亡结算伤害构成
 
 const wchar_t* kLanguageCodes[9] = {
     L"CN", L"EN", L"RU", L"SE", L"DE", L"VN", L"KR", L"ES", L"PT"
@@ -1608,7 +1607,6 @@ void UpdateColumnTexts() {
     UpdateColumns(g_lists[1], kEventColumns);
     UpdateColumns(g_lists[2], kUnitColumns);
     UpdateColumns(g_bdList, kBreakdownColumns);
-    if (g_bdUnitMode && g_bdList) ListView_SetColumnWidth(g_bdList, 0, 0);
     UpdateColumns(g_histList, kHistoryColumns);
 }
 
@@ -2345,7 +2343,7 @@ void BuildBreakdownFromStmt(sqlite3_stmt* stmt, const std::wstring& meta) {
         auto found = groupIndex.find(key);
         if (found == groupIndex.end()) {
             DetailRow group;
-            group.source = g_bdUnitMode ? L"" : label;
+            group.source = label;
             group.isAttack = isAttack ? L"1" : L"0";
             group.isRanged = isRanged ? L"1" : L"0";
             group.attackType = Fmt(L"%d", attackType);
@@ -2381,7 +2379,7 @@ void BuildBreakdownFromStmt(sqlite3_stmt* stmt, const std::wstring& meta) {
         auto found = summaryIndex.find(groupIdentities[i]);
         if (found == summaryIndex.end()) {
             DetailRow summary;
-            summary.source = g_bdUnitMode ? L"" : (L"Σ " + group.source);
+            summary.source = L"Σ " + group.source;
             summary.isAttack = Tr(L"native.summary");
             summary.summary = true;
             summaryIndex[groupIdentities[i]] = summaries.size();
@@ -2414,20 +2412,9 @@ void BuildBreakdownFromStmt(sqlite3_stmt* stmt, const std::wstring& meta) {
     FillBreakdownList();
 }
 
-/* 切换伤害构成表格模式：战场单位模式隐藏“伤害来源”列，保留其余 10 列同列序。 */
-void ApplyBreakdownMode(bool unitMode) {
-    if (g_bdUnitMode == unitMode) return;
-    g_bdUnitMode = unitMode;
-    if (g_bdList) {
-        UpdateColumns(g_bdList, kBreakdownColumns);
-        if (unitMode) ListView_SetColumnWidth(g_bdList, 0, 0);
-    }
-}
-
 void LoadBreakdown(long long seq) {
     g_breakdownSeq = seq;
     g_breakdown.clear();
-    ApplyBreakdownMode(false);
     if (!g_bdList) return;
     const Settlement* settle = nullptr;
     for (const Settlement& row : g_settlements) {
@@ -2465,19 +2452,17 @@ void LoadBreakdown(long long seq) {
         UnitLabelText(settle->name, settle->code, settle->victim)));
 }
 
-/* 战场单位页：按单位类型（类型码 + 镜像状态）汇总该会话内该单位作为伤害来源
-   造成的全部伤害，按是否攻击/远程/攻击类型/伤害类型分组；不显示“伤害来源”列。 */
+/* 战场单位页：按选中单位所属玩家（source_owner）汇总该玩家名下所有单位造成的伤害，
+   分组口径与死亡结算伤害构成一致（来源 Σ 汇总 + 来源×攻击构成组合，保留“伤害来源”列）。 */
 void LoadUnitBreakdown(const UnitRow& unit) {
     g_breakdownSeq = -1;
     g_breakdown.clear();
-    ApplyBreakdownMode(true);
     if (!g_bdList) return;
     std::string sql =
         "SELECT source,source_code,source_name,amount,engine,final,actual,hp_before,"
         "hp_after,hp_valid,attack_type,damage_mask,flag,final_flags,unit_flags "
         "FROM game_events WHERE session_id=?1 "
-        "AND lower(trim(source_code))=?2 "
-        "AND (CASE WHEN (unit_flags & 4)<>0 THEN 1 ELSE 0 END)=?3 "
+        "AND source_owner=?2 "
         "AND hp_valid=1 AND actual>0.005 ORDER BY wall_ms,seq;";
     sqlite3_stmt* stmt = nullptr;
     if (!Prepare(sql.c_str(), &stmt)) {
@@ -2485,8 +2470,7 @@ void LoadUnitBreakdown(const UnitRow& unit) {
         return;
     }
     BindText(stmt, 1, g_activeSession);
-    BindText(stmt, 2, LowerText(TrimText(unit.code)));
-    sqlite3_bind_int(stmt, 3, unit.illusion ? 1 : 0);
+    sqlite3_bind_int(stmt, 2, unit.owner);
     std::wstring identity = MirrorLabelHost(
         UnitIdentityBase(unit.name, unit.title, unit.code), unit.illusion);
     BuildBreakdownFromStmt(stmt, CellText(

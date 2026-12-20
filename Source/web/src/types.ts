@@ -227,6 +227,7 @@ export interface UnitDetail {
   sessionId: string
   typeCode: string
   illusion: boolean
+  ownerSlot: number
   eventCount: number
   error: string
   rows: BreakdownRow[]

@@ -781,14 +781,15 @@ internal sealed class NativeDesktopForm : Form
         {
             UnitDetail detail = await Task.Run(() =>
                 SnapshotReader.ReadUnitDetail(
-                    DdhEventDb.FixedPath, session, unit.TypeCode, unit.Illusion, 0));
+                    DdhEventDb.FixedPath, session, unit.OwnerSlot,
+                    unit.TypeCode, unit.Illusion, 0));
             if (IsDisposed) return;
             string title = "伤害构成 · " +
                 Cell(UnitIdentity(unit.Name, unit.Title, unit.TypeCode, unit.Illusion));
             string meta = detail.Error.Length > 0
                 ? detail.Error
                 : $"总伤害 {N(unit.TotalDamage)} · 笔数 {detail.EventCount}";
-            using var dialog = new DetailDialog(title, meta, detail.Rows, showSource: false);
+            using var dialog = new DetailDialog(title, meta, detail.Rows);
             dialog.ShowDialog(this);
         }
         catch (Exception ex)
@@ -946,8 +947,7 @@ internal sealed class NativeDesktopForm : Form
         {
         }
 
-        public DetailDialog(string titleText, string metaText, List<BreakdownRow> rows,
-            bool showSource = true)
+        public DetailDialog(string titleText, string metaText, List<BreakdownRow> rows)
         {
             Text = "伤害构成";
             StartPosition = FormStartPosition.CenterParent;
@@ -1027,7 +1027,6 @@ internal sealed class NativeDesktopForm : Form
                 new DataGridViewTextBoxColumn { HeaderText = "地图伤害", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
                 new DataGridViewTextBoxColumn { HeaderText = "净掉血", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
                 new DataGridViewTextBoxColumn { HeaderText = "占比", Width = 70, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
-            if (!showSource) grid.Columns[0].Visible = false;
 
             foreach (BreakdownRow item in rows)
             {

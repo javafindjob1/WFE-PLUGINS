@@ -189,6 +189,7 @@ internal sealed class UnitDetail
     public string SessionId { get; set; } = "";
     public string TypeCode { get; set; } = "";
     public bool Illusion { get; set; }
+    public int OwnerSlot { get; set; } = -1;
     public int EventCount { get; set; }
     public string Error { get; set; } = "";
     public List<BreakdownRow> Rows { get; set; } = new();
