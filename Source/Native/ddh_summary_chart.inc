@@ -1470,6 +1470,7 @@ static int DdhSummaryChartBuild(uint32_t victim)
     if (!g_shm || !victim) return 0;
 
     uint32_t endTick = 0;
+    uint32_t victimOwner = 0xFFFFFFFFu;
     const uint32_t count = g_shm->hdr.count;
     const uint32_t cap = g_shm->hdr.capacity ? g_shm->hdr.capacity : DDH_MAX_EVENTS;
     const uint32_t scan = count < cap ? count : cap;
@@ -1477,12 +1478,23 @@ static int DdhSummaryChartBuild(uint32_t victim)
     {
         const uint32_t seq = count - k;
         const DdhEvent* e = &g_shm->ev[(seq - 1u) % cap];
-        if (e->seq == seq && e->victim == victim) { endTick = e->tickMs; break; }
+        if (e->seq == seq && e->victim == victim)
+        {
+            endTick = e->tickMs;
+            victimOwner = (uint32_t)e->victimOwner;
+            g_ddhSummaryChart.victimCode = e->victimCode;
+            break;
+        }
     }
     const DWORD timingFind = GetTickCount();
     if (!endTick) return 0;
     g_ddhSummaryChart.victim = victim;
     g_ddhSummaryChart.endTick = endTick;
+    /* 同一玩家的多个英雄共用同一份阵亡结算：本地玩家拥有的其他英雄在同一窗口内
+       受到的伤害也计入本面板；击杀者仍只取本次阵亡英雄自己的致命事件。 */
+    const int localPlayer = DdhLocalPlayerSlot();
+    const int shareHeroes =
+        localPlayer >= 0 && (int32_t)victimOwner == localPlayer;
     {
         const uint32_t startTick =
             (uint32_t)InterlockedCompareExchange(&g_ddhGameClockStart, 0, 0);
@@ -1502,9 +1514,15 @@ static int DdhSummaryChartBuild(uint32_t victim)
         if (e->seq == seq && e->tickMs <= endTick && endTick - e->tickMs >=
             DDH_SUMMARY_CHART_SECONDS * 1000u)
             break;
-        if (e->seq != seq || e->victim != victim) continue;
-        if (!g_ddhSummaryChart.victimCode) g_ddhSummaryChart.victimCode = e->victimCode;
-        if (e->hpValid && e->hpBefore > 0.0f && e->hpAfter <= 0.0f &&
+        if (e->seq != seq) continue;
+        const int isVictim = e->victim == victim;
+        if (!isVictim)
+        {
+            if (!shareHeroes || (uint32_t)e->victimOwner != victimOwner ||
+                !DdhIsHeroCode(e->victimCode))
+                continue;
+        }
+        if (isVictim && e->hpValid && e->hpBefore > 0.0f && e->hpAfter <= 0.0f &&
             !g_ddhSummaryChart.fatalCode)
         {
             g_ddhSummaryChart.fatalSource = e->source;
@@ -1754,8 +1772,7 @@ static void DdhSummaryChartRenderCollapsed(void)
         const float iconY = g_ddhSummaryY - 0.008f - (slotH - iconH) * 0.5f;
         DdhSummaryIconBordered(11, g_ddhSummaryChart.fatalCode,
             g_ddhSummaryX + 0.018f, iconY, iconW, iconH);
-        DdhSummaryHoverAdd(g_ddhSummaryChart.fatalName,
-                           g_ddhSummaryX + 0.018f, iconY, iconW, iconH);
+        /* 缩版不显示单位名称：这里不再登记悬停名称，悬停提示只保留在展开版。 */
     }
 
     const float left = g_ddhSummaryX + 0.014f;
@@ -2216,18 +2233,55 @@ static void DdhSummaryPrewarm(void)
     }
 }
 
+/* 销毁模型帧并清零句柄。只允许在帧仍属于当前 UI 时调用（引擎换图/重建 UI
+   会自己释放帧，此时只能丢句柄，不能对旧地址调 DestroyFrame）。 */
+static void DdhSummaryDestroyModelFrames(void)
+{
+    g_ddhModel2Visible = 0;
+    if (g_ddhNatDzDestroyFrame)
+    {
+        __try
+        {
+            if (g_ddhModel2Ctrl)  ((void (__cdecl*)(uint32_t))(uintptr_t)g_ddhNatDzDestroyFrame)(g_ddhModel2Ctrl);
+            if (g_ddhModelPanel)  ((void (__cdecl*)(uint32_t))(uintptr_t)g_ddhNatDzDestroyFrame)(g_ddhModelPanel);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+    }
+    else
+    {
+        DdhModel2Hide();   /* 无法销毁时至少先隐藏，避免残留旧面板 */
+    }
+    g_ddhModel2Ctrl = 0;
+    g_ddhModelPanel = 0;
+    g_ddhSummaryModel2Code = 0;
+    g_ddhModel2ParamsCode = 0;
+    g_ddhModel2TexTheme = -1;
+}
+
 static bool DdhSummaryChartShow(uint32_t victim)
 {
-    /* 死亡后同一目标只绘制一次：后续伤害/重复通知不再重建、不再重绘。
-       重绘没有任何意义（数据是死亡瞬间的 10 秒窗口），却会反复写引擎帧对象。 */
-    if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0) &&
-        g_ddhSummaryChart.valid && g_ddhSummaryChart.victim == victim)
-        return true;
+    /* 每次新的英雄阵亡都重新显示：同一玩家的多个英雄共用同一个面板，
+       已有面板时在原面板内刷新数据并重新从缩版开始。重复伤害/嵌套伤害在
+       DDH_WM_DAMAGE_DEFERRED 里由 pending 合并为一次显示，不会重复触发。 */
 
     /* 保障：首次显示前一定已挂好散文件钩子（正常路径在首次伤害预创建时已挂）。 */
     DdhInstallVirtualWin32Hooks();
 
     const DWORD timingStart = GetTickCount();
+
+    if (!DdhSummaryInitUi()) return false;
+    const DWORD timingInit = GetTickCount();
+    if (!DdhSummaryChartBuild(victim)) return false;
+    const DWORD timingBuild = GetTickCount();
+
+    /* 同一玩家的多个英雄共用同一个面板：面板还在显示且仍是同一 UI 时，
+       先销毁旧的模型帧再按新阵亡重建，避免残留旧模型面板形成多个面板。 */
+    if (InterlockedCompareExchange(&g_ddhSummaryShown, 0, 0) &&
+        g_ddhSummaryUi && g_ddhSummaryUi == DdhSummaryGetUi())
+    {
+        DdhModel2Init();
+        DdhSummaryDestroyModelFrames();
+    }
 
     /* 复活/重开时引擎会重建 UI 并销毁挂在它下面的帧，而我们的句柄还留着。
        这里“只丢句柄、不碰旧帧”：直接从 0 开始重新创建，避免往已释放对象上写。 */
@@ -2238,10 +2292,6 @@ static bool DdhSummaryChartShow(uint32_t victim)
     g_ddhModel2ParamsCode = 0;
     g_ddhModel2TexTheme = -1;
 
-    if (!DdhSummaryInitUi()) return false;
-    const DWORD timingInit = GetTickCount();
-    if (!DdhSummaryChartBuild(victim)) return false;
-    const DWORD timingBuild = GetTickCount();
     InterlockedExchange(&g_ddhSummaryCollapsed, 1);
     DdhSummaryChartRender();
     const DWORD timingRender = GetTickCount();
@@ -2344,23 +2394,16 @@ static bool DdhSummaryChartToggleVisible(void)
 static void DdhSummaryChartHide(void)
 {
     g_ddhModel2Visible = 0;
-    DdhModel2Hide();
     /* 真正销毁模型帧：泄漏的帧会留在引擎 UI 树里，父节点被销毁后变成悬空指针，
        引擎下一帧遍历 UI 就会跳到已释放内存（dump 里 EIP 落在堆地址）。 */
-    if (g_ddhNatDzDestroyFrame)
+    if (g_ddhModelPanel || g_ddhModel2Ctrl)
+        DdhSummaryDestroyModelFrames();
+    else
     {
-        __try
-        {
-            if (g_ddhModel2Ctrl)  ((void (__cdecl*)(uint32_t))(uintptr_t)g_ddhNatDzDestroyFrame)(g_ddhModel2Ctrl);
-            if (g_ddhModelPanel) ((void (__cdecl*)(uint32_t))(uintptr_t)g_ddhNatDzDestroyFrame)(g_ddhModelPanel);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        g_ddhSummaryModel2Code = 0;
+        g_ddhModel2ParamsCode = 0;
+        g_ddhModel2TexTheme = -1;
     }
-    g_ddhModel2Ctrl = 0;
-    g_ddhModelPanel = 0;
-    g_ddhSummaryModel2Code = 0;
-    g_ddhModel2ParamsCode = 0;
-    g_ddhModel2TexTheme = -1;
 
     if (!InterlockedExchange(&g_ddhSummaryShown, 0)) return;
     const uint32_t ui = DdhSummaryGetUi();

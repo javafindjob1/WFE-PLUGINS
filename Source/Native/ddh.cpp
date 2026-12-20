@@ -4405,15 +4405,10 @@ static int DdhSummaryLanguageId(void)
     return value >= 0 && value <= 8 ? value : 0;
 }
 
-static void DdhSelfSummaryReset(const DdhEvent* e)
+static void DdhSelfSummaryReset(void)
 {
     memset(&g_selfSummary, 0, sizeof(g_selfSummary));
-    g_selfSummary.hero = e->victim;
-    g_selfSummary.code = e->victimCode;
-    g_selfSummary.owner = e->victimOwner;
-    g_selfSummary.life = 1;
-    g_selfSummary.startSeq = e->seq;
-    DdhUnitLabelSafe(e->victim, e->victimCode, g_selfSummary.label, sizeof(g_selfSummary.label));
+    g_selfSummary.owner = DdhLocalPlayerSlot();
 }
 
 static DdhSrcStat* DdhSelfSummarySource(const DdhEvent* e)
@@ -4443,24 +4438,14 @@ static void DdhSelfSummaryEvent(const DdhEvent* e)
     if (localPlayer < 0 || e->victimOwner != localPlayer) return;
     if (!DdhIsHeroCode(e->victimCode)) return;
 
-    if (!g_selfSummary.hero ||
-        g_selfSummary.hero != e->victim ||
-        g_selfSummary.code != e->victimCode)
+    /* 同一玩家的多个英雄共用同一个阵亡结算：受击英雄在本地玩家的英雄之间切换时
+       不清空累计；结算在本次阵亡展示后重置，下一次伤害再开启新的一份。 */
+    if (!g_selfSummary.startSeq || g_selfSummary.owner != localPlayer)
     {
-        DdhSelfSummaryReset(e);
-    }
-    else if (g_selfSummary.dead)
-    {
-        if (e->hpAfter > 0.0f)
-        {
-            const uint32_t life = g_selfSummary.life + 1;
-            DdhSelfSummaryReset(e);
-            g_selfSummary.life = life;
-        }
-        else
-        {
-            return;
-        }
+        memset(&g_selfSummary, 0, sizeof(g_selfSummary));
+        g_selfSummary.owner = localPlayer;
+        g_selfSummary.life = 1;
+        g_selfSummary.startSeq = e->seq;
     }
 
     if (e->seq < g_selfSummary.startSeq) return;
@@ -4509,6 +4494,12 @@ static void DdhSelfSummaryEvent(const DdhEvent* e)
         if (g_selfSummary.currentSecondDamage > g_selfSummary.peakSecond)
             g_selfSummary.peakSecond = g_selfSummary.currentSecondDamage;
         g_selfSummary.dead = 1;
+        /* 本次阵亡的英雄与致命来源：面板按该英雄的致命事件取击杀者，
+           伤害构成仍汇总到玩家共用的这一份结算里。 */
+        g_selfSummary.hero = e->victim;
+        g_selfSummary.code = e->victimCode;
+        DdhUnitLabelSafe(e->victim, e->victimCode,
+                         g_selfSummary.label, sizeof(g_selfSummary.label));
         g_selfSummary.fatalSource = e->source;
         g_selfSummary.fatalCode = e->sourceCode;
         g_selfSummary.fatalFlag = e->flag;
@@ -4555,15 +4546,20 @@ static void DdhSelfSummaryShow(void)
     /* 第一次伤害事件时预创建总结帧，避免第一次死亡弹出时现建帧造成卡顿。 */
     if (InterlockedCompareExchange(&g_ddhSummaryPrewarmed, 0, 0) == 0)
         DdhSummaryPrewarm();
+    const LONG hadPending = InterlockedExchange(&g_selfSummary.pending, 0);
     if (!DdhSummaryDisplayEnabled())
     {
-        InterlockedExchange(&g_selfSummary.pending, 0);
         DdhSummaryChartHide();
+        if (hadPending) DdhSelfSummaryReset();
         return;
     }
-    if (InterlockedExchange(&g_selfSummary.pending, 0) == 0) return;
+    if (hadPending == 0) return;
     if (!g_selfSummary.hero || !g_selfSummary.dead) return;
-    if (DdhSummaryChartShow(g_selfSummary.hero)) return;
+    if (DdhSummaryChartShow(g_selfSummary.hero))
+    {
+        DdhSelfSummaryReset();
+        return;
+    }
 
     char text[1024] = { 0 };
     static const char* summaryFormats[9] = {
@@ -4687,6 +4683,7 @@ static void DdhSelfSummaryShow(void)
     LogLine("阵亡总结：已在本机显示（hero=0x%08X damage=%.0f hits=%u sources=%u）",
             g_selfSummary.hero, g_selfSummary.net,
             g_selfSummary.hits, g_selfSummary.sourceCount);
+    DdhSelfSummaryReset();
 }
 
 /* ---------------------------------------------------------------------------
