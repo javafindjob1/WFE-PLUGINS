@@ -534,15 +534,15 @@ internal static class SnapshotReader
             },
             out _);
 
-        /* 单位总伤害：该会话内同类型（类型码 + 镜像状态）单位作为受击方的
-           实际掉血总和，口径与伤害构成一致。 */
+        /* 单位总伤害：该会话内同类型（类型码 + 镜像状态）单位作为伤害来源
+           对全部受击单位造成的实际掉血总和，口径与伤害构成一致。 */
         var totals = new Dictionary<string, double>(StringComparer.Ordinal);
         conn.Query(
-            "SELECT lower(trim(victim_code))," +
-            "CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END,SUM(actual) " +
+            "SELECT lower(trim(source_code))," +
+            "CASE WHEN (unit_flags & 4)<>0 THEN 1 ELSE 0 END,SUM(actual) " +
             "FROM game_events WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 " +
-            "GROUP BY lower(trim(victim_code))," +
-            "CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END;",
+            "GROUP BY lower(trim(source_code))," +
+            "CASE WHEN (unit_flags & 4)<>0 THEN 1 ELSE 0 END;",
             new object?[] { sessionId },
             row =>
             {
@@ -607,8 +607,8 @@ internal static class SnapshotReader
             "hp_before,hp_after,hp_valid,attack_type,damage_mask,is_physical,flag,depth," +
             "final_flags,unit_flags FROM game_events " +
             "WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 " +
-            "AND lower(trim(victim_code))=?2 " +
-            "AND (CASE WHEN (unit_flags & 2)<>0 THEN 1 ELSE 0 END)=?3 " +
+            "AND lower(trim(source_code))=?2 " +
+            "AND (CASE WHEN (unit_flags & 4)<>0 THEN 1 ELSE 0 END)=?3 " +
             "ORDER BY wall_ms,seq;",
             new object?[]
             {

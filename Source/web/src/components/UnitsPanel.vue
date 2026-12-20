@@ -175,10 +175,9 @@ function frequency(row: UnitRow): string {
         <div class="breakdown-body">
           <div class="table-viewport">
             <div class="table-scroll source-table-wrap">
-              <table class="data-table breakdown-table">
+              <table class="data-table breakdown-table unit-breakdown-table">
               <thead>
                 <tr>
-                  <th>{{ t('columns.source') }}</th>
                   <th>{{ t('columns.isAttack') }}</th>
                   <th>{{ t('columns.isRanged') }}</th>
                   <th>{{ t('columns.attackType') }}</th>
@@ -192,15 +191,14 @@ function frequency(row: UnitRow): string {
                 </tr>
               </thead>
               <colgroup>
-                <col v-for="index in 11" :key="index" />
+                <col v-for="index in 10" :key="index" />
               </colgroup>
               <tbody>
                 <tr
                   v-for="(row, index) in breakdownRows"
-                  :key="`${row.source}-${row.isAttack}-${row.attackType}-${row.damageType}-${index}`"
+                  :key="`${row.isAttack}-${row.isRanged}-${row.attackType}-${row.damageType}-${index}`"
                   :class="{ 'summary-row': row.summary }"
                 >
-                  <td class="name-cell">{{ row.source }}</td>
                   <td>{{ row.isAttack }}</td>
                   <td>{{ row.isRanged }}</td>
                   <td>{{ row.attackType }}</td>

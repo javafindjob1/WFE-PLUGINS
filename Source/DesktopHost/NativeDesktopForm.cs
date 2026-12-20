@@ -788,7 +788,7 @@ internal sealed class NativeDesktopForm : Form
             string meta = detail.Error.Length > 0
                 ? detail.Error
                 : $"总伤害 {N(unit.TotalDamage)} · 笔数 {detail.EventCount}";
-            using var dialog = new DetailDialog(title, meta, detail.Rows);
+            using var dialog = new DetailDialog(title, meta, detail.Rows, showSource: false);
             dialog.ShowDialog(this);
         }
         catch (Exception ex)
@@ -946,7 +946,8 @@ internal sealed class NativeDesktopForm : Form
         {
         }
 
-        public DetailDialog(string titleText, string metaText, List<BreakdownRow> rows)
+        public DetailDialog(string titleText, string metaText, List<BreakdownRow> rows,
+            bool showSource = true)
         {
             Text = "伤害构成";
             StartPosition = FormStartPosition.CenterParent;
@@ -1026,6 +1027,7 @@ internal sealed class NativeDesktopForm : Form
                 new DataGridViewTextBoxColumn { HeaderText = "地图伤害", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
                 new DataGridViewTextBoxColumn { HeaderText = "净掉血", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
                 new DataGridViewTextBoxColumn { HeaderText = "占比", Width = 70, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
+            if (!showSource) grid.Columns[0].Visible = false;
 
             foreach (BreakdownRow item in rows)
             {
