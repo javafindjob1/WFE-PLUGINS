@@ -53,6 +53,7 @@ internal sealed class NativeDesktopForm : Form
     private readonly Button _eventNext;
 
     private readonly Dictionary<long, SettlementRow> _settlementRows = new();
+    private readonly Dictionary<long, DamageEventRow> _eventRows = new();
     private readonly Dictionary<uint, UnitRow> _unitRows = new();
 
     private string _sessionId = "";
@@ -224,7 +225,15 @@ internal sealed class NativeDesktopForm : Form
         _settleGrid.CellDoubleClick += (_, e) =>
         {
             if (e.RowIndex < 0) return;
-            if (_settleGrid.Rows[e.RowIndex].Tag is long seq) ShowDetail(seq);
+            if (_settleGrid.Rows[e.RowIndex].Tag is long seq)
+            {
+                if (e.ColumnIndex == 4 && _settlementRows.TryGetValue(seq, out SettlementRow? row))
+                {
+                    ShowPlayerChart(row.VictimOwner);
+                    return;
+                }
+                ShowDetail(seq);
+            }
         };
 
         _eventGrid = MakeGrid(
@@ -234,6 +243,13 @@ internal sealed class NativeDesktopForm : Form
             Col("净掉血", 84), Col("倍数", 64), Col("本层前血→后血", 160),
             Col("实例ID", 104), Col("触发玩家", 82), Col("实例ID", 104),
             Col("来源玩家", 82));
+        _eventGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex < 0 || (e.ColumnIndex != 12 && e.ColumnIndex != 14)) return;
+            if (_eventGrid.Rows[e.RowIndex].Tag is not long seq ||
+                !_eventRows.TryGetValue(seq, out DamageEventRow? row)) return;
+            ShowPlayerChart(e.ColumnIndex == 12 ? row.VictimOwner : row.SourceOwner);
+        };
 
         _unitGrid = MakeGrid(
             Col("类型码", 92), Col("单位名称（称谓）", 210), Col("最小攻击力", 90),
@@ -247,6 +263,11 @@ internal sealed class NativeDesktopForm : Form
             if (_unitGrid.Rows[e.RowIndex].Tag is long addr &&
                 _unitRows.TryGetValue((uint)addr, out UnitRow? unit))
             {
+                if (e.ColumnIndex == 12)
+                {
+                    ShowPlayerChart(unit.OwnerSlot);
+                    return;
+                }
                 ShowUnitDetail(unit);
             }
         };
@@ -660,6 +681,7 @@ internal sealed class NativeDesktopForm : Form
     private void ApplyEvents(EventPage page)
     {
         long selected = SelectedSeq(_eventGrid);
+        _eventRows.Clear();
         _eventGrid.SuspendLayout();
         _eventGrid.Rows.Clear();
         foreach (DamageEventRow row in page.Rows)
@@ -689,6 +711,7 @@ internal sealed class NativeDesktopForm : Form
                 $"0x{row.Source:X8}",
                 PlayerLabel(row.SourceOwner));
             _eventGrid.Rows[index].Tag = row.Seq;
+            _eventRows[row.Seq] = row;
         }
         _eventGrid.ResumeLayout();
         RestoreSelection(_eventGrid, selected);
@@ -771,6 +794,29 @@ internal sealed class NativeDesktopForm : Form
         catch (Exception ex)
         {
             if (!IsDisposed) _statusLabel.Text = "读取伤害构成失败：" + ex.Message;
+        }
+    }
+
+    private async void ShowPlayerChart(int ownerSlot)
+    {
+        string session = _activeSessionId;
+        bool live = _sessionId.Length == 0;
+        try
+        {
+            PlayerChart chart = await Task.Run(() =>
+                SnapshotReader.ReadPlayerChart(DdhEventDb.FixedPath, session, ownerSlot, 0));
+            if (IsDisposed) return;
+            if (chart.Error.Length > 0 && chart.Players.Count == 0)
+            {
+                _statusLabel.Text = "读取玩家伤害趋势失败：" + chart.Error;
+                return;
+            }
+            using var dialog = new PlayerChartDialog(chart, session, live);
+            dialog.ShowDialog(this);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) _statusLabel.Text = "读取玩家伤害趋势失败：" + ex.Message;
         }
     }
 
@@ -1071,6 +1117,282 @@ internal sealed class NativeDesktopForm : Form
                     gridRow.DefaultCellStyle?.Font?.Dispose();
                 }
             };
+        }
+    }
+
+    private sealed class PlayerChartDialog : Form
+    {
+        private static readonly Color[] Palette =
+        {
+            Color.FromArgb(255, 3, 3), Color.FromArgb(0, 66, 255),
+            Color.FromArgb(28, 230, 185), Color.FromArgb(84, 0, 129),
+            Color.FromArgb(255, 252, 1), Color.FromArgb(254, 138, 14),
+            Color.FromArgb(32, 192, 0), Color.FromArgb(229, 91, 176),
+            Color.FromArgb(149, 150, 151), Color.FromArgb(126, 191, 241),
+            Color.FromArgb(16, 98, 70), Color.FromArgb(78, 42, 4),
+        };
+
+        private PlayerChart _chart;
+        private readonly string _sessionId;
+        private readonly int _ownerSlot;
+        private readonly bool _live;
+        private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1500 };
+        private bool _refreshing;
+
+        public PlayerChartDialog(PlayerChart chart, string sessionId, bool live)
+        {
+            _chart = chart;
+            _sessionId = sessionId;
+            _ownerSlot = chart.OwnerSlot;
+            _live = live;
+            Text = "玩家阵营伤害趋势";
+            StartPosition = FormStartPosition.CenterParent;
+            Size = new Size(1040, 760);
+            MinimumSize = new Size(760, 560);
+            BackColor = PageBack;
+            ForeColor = TextMain;
+            Font = new Font("Microsoft YaHei UI", 9.0f);
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.UserPaint,
+                true);
+            _timer.Tick += async (_, _) => await RefreshLiveAsync();
+            if (_live) _timer.Start();
+            FormClosed += (_, _) => _timer.Dispose();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int dark = 1;
+                DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+                int border = 0x000F1211;
+                DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
+            }
+            catch
+            {
+            }
+        }
+
+        private async Task RefreshLiveAsync()
+        {
+            if (_refreshing || IsDisposed) return;
+            _refreshing = true;
+            try
+            {
+                PlayerChart latest = await Task.Run(() =>
+                    SnapshotReader.ReadPlayerChart(DdhEventDb.FixedPath, _sessionId, _ownerSlot, 0));
+                if (!IsDisposed && latest.Error.Length == 0)
+                {
+                    _chart = latest;
+                    Invalidate();
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                _refreshing = false;
+            }
+        }
+
+        private static Color PaletteColor(int index)
+        {
+            int n = Palette.Length;
+            return Palette[((index % n) + n) % n];
+        }
+
+        private static double NiceMax(double value)
+        {
+            if (!double.IsFinite(value) || value <= 0) return 1;
+            double exp = Math.Floor(Math.Log10(value));
+            double baseValue = Math.Pow(10, exp);
+            double fraction = value / baseValue;
+            double nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10;
+            return nice * baseValue;
+        }
+
+        private static string FormatTime(double seconds)
+        {
+            int total = Math.Max(0, (int)Math.Round(seconds));
+            int h = total / 3600;
+            int m = (total % 3600) / 60;
+            int s = total % 60;
+            return h > 0
+                ? $"{h}:{m:D2}:{s:D2}"
+                : $"{m:D2}:{s:D2}";
+        }
+
+        private string BuildMeta(PlayerChart chart)
+        {
+            string meta = "";
+            if (chart.FactionKnown && chart.Team >= 0) meta = "阵营 " + (chart.Team + 1);
+            else if (!chart.FactionKnown) meta = "旧对局无阵营记录，显示本局全部玩家";
+            if (chart.DurationSeconds > 0)
+            {
+                if (meta.Length > 0) meta += " · ";
+                meta += "时长 " + FormatTime(chart.DurationSeconds);
+            }
+            if (chart.Error.Length > 0)
+            {
+                if (meta.Length > 0) meta += " · ";
+                meta += chart.Error;
+            }
+            return meta;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (var background = new SolidBrush(PageBack))
+            {
+                g.FillRectangle(background, ClientRectangle);
+            }
+
+            int width = ClientSize.Width;
+            int height = ClientSize.Height;
+            using var titleFont = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Bold);
+            using var metaFont = new Font("Microsoft YaHei UI", 9.0f);
+            using var smallFont = new Font("Microsoft YaHei UI", 8.5f);
+            using var goldBrush = new SolidBrush(Gold);
+            using var mutedBrush = new SolidBrush(TextMuted);
+            using var textBrush = new SolidBrush(TextMain);
+            using var centerFormat = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center,
+            };
+            using var rightFormat = new StringFormat
+            {
+                Alignment = StringAlignment.Far,
+                LineAlignment = StringAlignment.Center,
+            };
+
+            g.DrawString("玩家阵营伤害趋势 · " + PlayerLabel(_ownerSlot),
+                titleFont, goldBrush, 18, 14);
+
+            PlayerChart? chart = _chart;
+            if (chart != null)
+                g.DrawString(BuildMeta(chart), metaFont, mutedBrush, 20, 50);
+
+            if (chart == null || chart.Players.Count == 0 || chart.Error.Length > 0)
+            {
+                string message = chart != null && chart.Error.Length > 0
+                    ? chart.Error
+                    : "该阵营还没有可统计的伤害事件";
+                g.DrawString(message, metaFont, mutedBrush,
+                    new RectangleF(0, height / 2f - 20, width, 40), centerFormat);
+                return;
+            }
+
+            double totalMax = chart.Players.Max(p => p.Total);
+            if (totalMax <= 0)
+            {
+                g.DrawString("该阵营还没有可统计的伤害事件", metaFont, mutedBrush,
+                    new RectangleF(0, height / 2f - 20, width, 40), centerFormat);
+                return;
+            }
+
+            double duration = Math.Max(1, chart.DurationSeconds);
+            foreach (PlayerChartPlayer player in chart.Players)
+            {
+                foreach (PlayerChartPoint point in player.Points)
+                    duration = Math.Max(duration, point.T);
+            }
+
+            int left = 86;
+            int right = 28;
+            int top = 88;
+            int bottom = 176;
+            int plotW = Math.Max(120, width - left - right);
+            int plotH = Math.Max(100, height - top - bottom);
+            int plotRight = left + plotW;
+            int plotBottom = top + plotH;
+            double yMax = NiceMax(totalMax);
+
+            using var gridPen = new Pen(GridLine, 1);
+            for (int i = 0; i <= 4; i++)
+            {
+                float y = plotBottom - plotH * (i / 4f);
+                g.DrawLine(gridPen, left, y, plotRight, y);
+                double tick = yMax * i / 4.0;
+                g.DrawString(Compact(tick), smallFont, mutedBrush,
+                    new RectangleF(0, y - 9, left - 8, 18), rightFormat);
+            }
+            for (int i = 0; i <= 4; i++)
+            {
+                float x = left + plotW * (i / 4f);
+                g.DrawLine(gridPen, x, top, x, plotBottom);
+                string label = FormatTime(duration * i / 4.0);
+                StringFormat format = i == 0 || i == 4
+                    ? new StringFormat
+                    {
+                        Alignment = i == 0 ? StringAlignment.Near : StringAlignment.Far,
+                        LineAlignment = StringAlignment.Center,
+                    }
+                    : centerFormat;
+                g.DrawString(label, smallFont, mutedBrush,
+                    new RectangleF(x - 40, plotBottom + 6, 80, 18), format);
+                if (!ReferenceEquals(format, centerFormat)) format.Dispose();
+            }
+            g.DrawString("累计伤害", smallFont, mutedBrush, 12, 66);
+            g.DrawString("时间", smallFont, mutedBrush,
+                new RectangleF(left, plotBottom + 26, plotW, 18), centerFormat);
+
+            foreach (PlayerChartPlayer player in chart.Players)
+            {
+                using var linePen = new Pen(PaletteColor(player.Color), 2.3f)
+                {
+                    LineJoin = System.Drawing.Drawing2D.LineJoin.Round,
+                };
+                PointF? previous = null;
+                foreach (PlayerChartPoint point in player.Points)
+                {
+                    float x = left + (float)(Math.Clamp(point.T / duration, 0, 1) * plotW);
+                    float y = plotBottom - (float)(Math.Clamp(point.Total / yMax, 0, 1) * plotH);
+                    if (previous is PointF prev)
+                    {
+                        if (Math.Abs(prev.X - x) > 0.01f || Math.Abs(prev.Y - y) > 0.01f)
+                        {
+                            g.DrawLine(linePen, prev.X, prev.Y, x, prev.Y);
+                            g.DrawLine(linePen, x, prev.Y, x, y);
+                        }
+                    }
+                    previous = new PointF(x, y);
+                }
+            }
+
+            int legendTop = plotBottom + 44;
+            int rowsPerColumn = Math.Max(1, (int)Math.Ceiling(chart.Players.Count / 2.0));
+            int columnWidth = Math.Max(200, (width - 56) / 2);
+            int rowHeight = 22;
+            List<PlayerChartPlayer> sorted = chart.Players
+                .OrderByDescending(p => p.Total)
+                .ThenBy(p => p.Slot)
+                .ToList();
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                PlayerChartPlayer player = sorted[i];
+                int column = i / rowsPerColumn;
+                int row = i % rowsPerColumn;
+                float x0 = 28 + column * columnWidth;
+                float y0 = legendTop + row * rowHeight;
+                using var swatch = new Pen(PaletteColor(player.Color), 3f);
+                g.DrawLine(swatch, x0, y0 + 9, x0 + 22, y0 + 9);
+                g.DrawString(PlayerLabel(player.Slot), smallFont, textBrush, x0 + 30, y0);
+                g.DrawString(player.Total.ToString("F2", CultureInfo.InvariantCulture),
+                    smallFont, goldBrush,
+                    new RectangleF(x0 + columnWidth - 160, y0, 150, 18), rightFormat);
+            }
         }
     }
 

@@ -233,6 +233,33 @@ export interface UnitDetail {
   rows: BreakdownRow[]
 }
 
+export interface PlayerChartPoint {
+  t: number
+  total: number
+}
+
+export interface PlayerChartPlayer {
+  slot: number
+  color: number
+  total: number
+  points: PlayerChartPoint[]
+}
+
+export interface PlayerChart {
+  schemaVersion: number
+  type: 'player-chart'
+  requestId: number
+  sessionId: string
+  ownerSlot: number
+  factionKnown: boolean
+  team: number
+  durationSeconds: number
+  bucketSeconds: number
+  eventRevision: number
+  error: string
+  players: PlayerChartPlayer[]
+}
+
 export interface EventUnitFilter {
   typeCode: string
   illusion: boolean

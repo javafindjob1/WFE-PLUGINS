@@ -9,6 +9,7 @@ import type {
   EventPage,
   EventUnitFilter,
   HistoryItem,
+  PlayerChart,
   SettlementDetail,
   SettlementPage,
   Snapshot,
@@ -76,6 +77,9 @@ export function useSnapshot() {
   const unitDetail = ref<UnitDetail | null>(null)
   const unitDetailLoading = ref(false)
   const unitDetailError = ref('')
+  const playerChart = ref<PlayerChart | null>(null)
+  const playerChartLoading = ref(false)
+  const playerChartError = ref('')
   const windowMaximized = ref(false)
   const settings = ref<AppSettings | null>(null)
   const logs = ref<LogLine[]>([])
@@ -89,6 +93,7 @@ export function useSnapshot() {
   let nextEventRequestId = 0
   let nextDetailRequestId = 0
   let nextUnitDetailRequestId = 0
+  let nextPlayerChartRequestId = 0
 
   const post = (message: unknown) => {
     window.chrome?.webview?.postMessage(message)
@@ -161,6 +166,13 @@ export function useSnapshot() {
       unitDetail.value = value as UnitDetail
       unitDetailError.value = value.error ?? ''
       unitDetailLoading.value = false
+      return
+    }
+    if (value.type === 'player-chart') {
+      if (value.requestId !== nextPlayerChartRequestId) return
+      playerChart.value = value as PlayerChart
+      playerChartError.value = value.error ?? ''
+      playerChartLoading.value = false
       return
     }
     if (value.schemaVersion !== 1) return
@@ -266,6 +278,19 @@ export function useSnapshot() {
     })
   }
 
+  const requestPlayerChart = (request: { sessionId: string; ownerSlot: number }) => {
+    const requestId = ++nextPlayerChartRequestId
+    playerChartLoading.value = true
+    playerChartError.value = ''
+    post({
+      type: 'dss-command',
+      action: 'player-chart',
+      requestId,
+      sessionId: request.sessionId,
+      ownerSlot: request.ownerSlot,
+    })
+  }
+
   const requestHistory = () => command('history-list')
   const loadHistory = (sessionId: string) => command('history-load', { sessionId })
   const resumeLive = () => command('resume-live')
@@ -333,11 +358,15 @@ export function useSnapshot() {
     unitDetail,
     unitDetailLoading,
     unitDetailError,
+    playerChart,
+    playerChartLoading,
+    playerChartError,
     command,
     requestSettlementPage,
     requestEventPage,
     requestSettlementDetail,
     requestUnitDetail,
+    requestPlayerChart,
     requestHistory,
     loadHistory,
     resumeLive,

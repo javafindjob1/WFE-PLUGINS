@@ -21,6 +21,7 @@ const emit = defineEmits<{
     illusion: boolean
     ownerSlot: number
   }]
+  'open-player-chart': [ownerSlot: number]
 }>()
 
 const filtered = computed(() => {
@@ -151,7 +152,10 @@ function frequency(row: UnitRow): string {
               <td class="number strong">{{ formatCompact(row.totalDamage) }}</td>
               <td>{{ t(row.locust ? 'common.yes' : 'common.no') }}</td>
               <td>{{ t(row.illusion ? 'common.yes' : 'common.no') }}</td>
-              <td>{{ playerText(row.ownerSlot) }}</td>
+              <td class="player-cell" :title="t('playerChart.hint')"
+                  @dblclick.stop="emit('open-player-chart', row.ownerSlot)">
+                {{ playerText(row.ownerSlot) }}
+              </td>
               <td class="mono muted">{{ formatAddr(row.addr) }}</td>
             </tr>
           </tbody>

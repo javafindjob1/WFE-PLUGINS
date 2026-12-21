@@ -195,6 +195,36 @@ internal sealed class UnitDetail
     public List<BreakdownRow> Rows { get; set; } = new();
 }
 
+internal sealed class PlayerChartPoint
+{
+    public double T { get; set; }
+    public double Total { get; set; }
+}
+
+internal sealed class PlayerChartPlayer
+{
+    public int Slot { get; set; }
+    public int Color { get; set; }
+    public double Total { get; set; }
+    public List<PlayerChartPoint> Points { get; set; } = new();
+}
+
+internal sealed class PlayerChart
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string Type { get; set; } = "player-chart";
+    public long RequestId { get; set; }
+    public string SessionId { get; set; } = "";
+    public int OwnerSlot { get; set; } = -1;
+    public bool FactionKnown { get; set; }
+    public int Team { get; set; } = -1;
+    public double DurationSeconds { get; set; }
+    public double BucketSeconds { get; set; } = 1;
+    public long EventRevision { get; set; }
+    public string Error { get; set; } = "";
+    public List<PlayerChartPlayer> Players { get; set; } = new();
+}
+
 internal sealed class BreakdownRow
 {
     public string Source { get; set; } = "";

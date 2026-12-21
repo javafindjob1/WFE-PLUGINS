@@ -284,7 +284,7 @@ internal sealed class DesktopWindow : Form
             string action = root.TryGetProperty("action", out JsonElement actionElement)
                 ? actionElement.GetString() ?? ""
                 : "";
-            if (action is "settlement-page" or "event-page" or "settlement-detail" or "unit-detail")
+            if (action is "settlement-page" or "event-page" or "settlement-detail" or "unit-detail" or "player-chart")
             {
                 RunDataCommand(root, action);
                 return;
@@ -607,6 +607,34 @@ internal sealed class DesktopWindow : Form
                         Illusion = illusion,
                         OwnerSlot = ownerSlot,
                         Error = "读取单位伤害明细失败：" + ex.Message,
+                    };
+                }
+                PostMessage(result);
+            });
+            return;
+        }
+
+        if (action == "player-chart")
+        {
+            int ownerSlot = (int)JsonLong(root, "ownerSlot", -1);
+            Task.Run(() =>
+            {
+                PlayerChart result;
+                try
+                {
+                    result = SnapshotReader.ReadPlayerChart(
+                        DdhEventDb.FixedPath,
+                        sessionId,
+                        ownerSlot,
+                        requestId);
+                }
+                catch (Exception ex)
+                {
+                    result = new PlayerChart
+                    {
+                        RequestId = requestId,
+                        OwnerSlot = ownerSlot,
+                        Error = "读取玩家伤害趋势失败：" + ex.Message,
                     };
                 }
                 PostMessage(result);

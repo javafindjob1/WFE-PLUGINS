@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import DeathPanel from './components/DeathPanel.vue'
 import EventsPanel from './components/EventsPanel.vue'
+import PlayerChart from './components/PlayerChart.vue'
 import UnitsPanel from './components/UnitsPanel.vue'
 import {
   currentLanguage,
@@ -38,11 +39,15 @@ const {
   unitDetail,
   unitDetailLoading,
   unitDetailError,
+  playerChart,
+  playerChartLoading,
+  playerChartError,
   command,
   requestSettlementPage,
   requestEventPage,
   requestSettlementDetail,
   requestUnitDetail,
+  requestPlayerChart,
   requestHistory,
   loadHistory,
   resumeLive,
@@ -64,6 +69,7 @@ const victimFilter = ref<EventUnitFilter | null>(null)
 const sourceFilter = ref<EventUnitFilter | null>(null)
 const historyOpen = ref(false)
 const settingsOpen = ref(false)
+const playerChartOwner = ref<number | null>(null)
 const settingsDraftShowInGameDeathSummary = ref(true)
 const settingsDraftLanguage = ref<AppLanguage>('CN')
 const settingsDraftSkin = ref<AppSkin>('ember')
@@ -304,6 +310,33 @@ function backToLive() {
   resumeLive()
 }
 
+function openPlayerChart(ownerSlot: number) {
+  playerChartOwner.value = ownerSlot
+  requestPlayerChart({ sessionId: snapshot.value.sessionId, ownerSlot })
+}
+
+function closePlayerChart() {
+  playerChartOwner.value = null
+}
+
+watch(
+  () => snapshot.value.sessionId,
+  () => {
+    if (playerChartOwner.value !== null) closePlayerChart()
+  },
+)
+
+watch(
+  () => snapshot.value.eventRevision,
+  () => {
+    if (playerChartOwner.value === null) return
+    requestPlayerChart({
+      sessionId: snapshot.value.sessionId,
+      ownerSlot: playerChartOwner.value,
+    })
+  },
+)
+
 function sendNativeTitle(action: string) {
   window.chrome?.webview?.postMessage({ type: 'dss-titlebar', action })
 }
@@ -445,6 +478,7 @@ function loadSettlementPage(request: {
         :detail-error="settlementDetailError"
         @page-request="loadSettlementPage"
         @select-settlement="requestSettlementDetail"
+        @open-player-chart="openPlayerChart"
       />
       <EventsPanel
         v-else-if="activeTab === 'events'"
@@ -459,6 +493,7 @@ function loadSettlementPage(request: {
         @update:victim-filter="victimFilter = $event"
         @update:source-filter="sourceFilter = $event"
         @page-request="loadEventPage"
+        @open-player-chart="openPlayerChart"
       />
       <UnitsPanel
         v-else
@@ -470,8 +505,18 @@ function loadSettlementPage(request: {
         :detail-loading="unitDetailLoading"
         :detail-error="unitDetailError"
         @select-unit="requestUnitDetail"
+        @open-player-chart="openPlayerChart"
       />
     </section>
+
+    <PlayerChart
+      v-if="playerChartOwner !== null"
+      :chart="playerChart"
+      :loading="playerChartLoading"
+      :error="playerChartError"
+      :owner-slot="playerChartOwner"
+      @close="closePlayerChart"
+    />
 
     <footer v-if="desktop" class="desktop-status">
       <span class="status-dot" :class="{ online: desktop.connected }" />

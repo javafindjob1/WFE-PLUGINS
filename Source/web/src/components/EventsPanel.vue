@@ -24,6 +24,7 @@ const emit = defineEmits<{
   'update:victim-filter': [value: EventUnitFilter | null]
   'update:source-filter': [value: EventUnitFilter | null]
   'page-request': [value: { page: number; pageSize: number }]
+  'open-player-chart': [ownerSlot: number]
 }>()
 
 const pageSize = 500
@@ -246,9 +247,15 @@ onBeforeUnmount(() => {
               <td class="number">{{ row.rate > 0 ? `${formatCompact(row.rate)}×` : '' }}</td>
               <td class="mono">{{ row.hpValid ? `${formatFixed(row.hpBefore, 2)}→${formatFixed(row.hpAfter, 2)}` : '' }}</td>
               <td class="mono muted">{{ formatAddr(row.victim) }}</td>
-              <td>{{ playerText(row.victimOwner) }}</td>
+              <td class="player-cell" :title="t('playerChart.hint')"
+                  @dblclick.stop="emit('open-player-chart', row.victimOwner)">
+                {{ playerText(row.victimOwner) }}
+              </td>
               <td class="mono muted">{{ formatAddr(row.source) }}</td>
-              <td>{{ playerText(row.sourceOwner) }}</td>
+              <td class="player-cell" :title="t('playerChart.hint')"
+                  @dblclick.stop="emit('open-player-chart', row.sourceOwner)">
+                {{ playerText(row.sourceOwner) }}
+              </td>
             </tr>
           </tbody>
           </table>

@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <filesystem>
 
@@ -155,6 +156,7 @@ HWND g_pageLabel = nullptr;
 HWND g_prev = nullptr;
 HWND g_next = nullptr;
 HWND g_detail = nullptr;
+HWND g_playerChart = nullptr;
 HWND g_brandSub = nullptr;
 HWND g_topHistory = nullptr;
 HWND g_topLog = nullptr;
@@ -716,12 +718,19 @@ const char* kDbSchema =
     "key TEXT PRIMARY KEY,"
     "value TEXT NOT NULL"
     ");"
+    "CREATE TABLE IF NOT EXISTS game_players("
+    "session_id TEXT NOT NULL,"
+    "slot INTEGER NOT NULL,"
+    "team INTEGER NOT NULL,"
+    "color INTEGER NOT NULL,"
+    "PRIMARY KEY(session_id,slot)"
+    ");"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ingame_death_summary','1');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language','CN');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_en','0');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_id','0');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_skin','ember');"
-    "PRAGMA user_version=8;";
+    "PRAGMA user_version=9;";
 
 bool WriteSchemaComments(sqlite3* db);
 
@@ -2676,6 +2685,7 @@ bool CanAutoRefresh() {
 }
 
 void ShowDetail(HWND owner, long long seq);
+void ShowPlayerChart(HWND owner, int ownerSlot);
 
 LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR) {
@@ -3385,6 +3395,500 @@ void ShowDetail(HWND owner, long long seq) {
     UpdateWindow(g_detail);
 }
 
+struct PlayerSeriesPoint {
+    double t = 0;
+    double total = 0;
+};
+
+struct PlayerSeries {
+    int slot = -1;
+    int color = 0;
+    double total = 0;
+    std::vector<PlayerSeriesPoint> points;
+};
+
+struct PlayerChartData {
+    int ownerSlot = -1;
+    bool factionKnown = false;
+    int team = -1;
+    double duration = 0;
+    double bucket = 1;
+    std::wstring error;
+    std::vector<PlayerSeries> players;
+    std::wstring session;
+    int live = 0;
+};
+
+COLORREF PlayerSlotColor(int index) {
+    static const COLORREF palette[12] = {
+        RGB(255, 3, 3), RGB(0, 66, 255), RGB(28, 230, 185), RGB(84, 0, 129),
+        RGB(255, 252, 1), RGB(254, 138, 14), RGB(32, 192, 0), RGB(229, 91, 176),
+        RGB(149, 150, 151), RGB(126, 191, 241), RGB(16, 98, 70), RGB(78, 42, 4),
+    };
+    int i = index % 12;
+    if (i < 0) i += 12;
+    return palette[i];
+}
+
+double NiceChartMax(double value) {
+    if (value <= 0 || !std::isfinite(value)) return 1;
+    double exp = std::floor(std::log10(value));
+    double base = std::pow(10.0, exp);
+    double fraction = value / base;
+    double nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5
+        : fraction <= 5 ? 5 : 10;
+    return nice * base;
+}
+
+std::wstring ChartTimeText(double seconds) {
+    int total = std::max(0, (int)std::llround(seconds));
+    int h = total / 3600;
+    int m = (total % 3600) / 60;
+    int s = total % 60;
+    if (h > 0) return Fmt(L"%d:%02d:%02d", h, m, s);
+    return Fmt(L"%02d:%02d", m, s);
+}
+
+bool LoadPlayerChart(std::wstring sessionIn, int ownerSlot, PlayerChartData& out) {
+    int keepLive = out.live;
+    out = PlayerChartData();
+    out.live = keepLive;
+    out.ownerSlot = ownerSlot;
+    if (!g_db && !OpenDb()) {
+        out.error = L"SQLite 未打开";
+        return false;
+    }
+
+    std::wstring session = sessionIn.empty() ? LatestSession() : sessionIn;
+    if (session.empty()) {
+        out.error = L"没有对局会话";
+        return false;
+    }
+    out.session = session;
+
+    long long sessionStart = 0;
+    sqlite3_stmt* stmt = nullptr;
+    if (Prepare("SELECT started_ms FROM game_sessions WHERE session_id=?1 LIMIT 1;", &stmt)) {
+        BindText(stmt, 1, session);
+        if (sqlite3_step(stmt) == SQLITE_ROW) sessionStart = sqlite3_column_int64(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+
+    bool hasPlayersTable = false;
+    if (Prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='game_players';",
+            &stmt)) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) hasPlayersTable = sqlite3_column_int(stmt, 0) > 0;
+        sqlite3_finalize(stmt);
+    }
+    std::map<int, std::pair<int, int>> meta;
+    if (hasPlayersTable &&
+        Prepare("SELECT slot,team,color FROM game_players WHERE session_id=?1 ORDER BY slot;",
+            &stmt)) {
+        BindText(stmt, 1, session);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            int slot = sqlite3_column_int(stmt, 0);
+            if (slot >= 0 && slot < 12) {
+                meta[slot] = { sqlite3_column_int(stmt, 1), sqlite3_column_int(stmt, 2) };
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    std::map<int, int> slots;
+    auto clicked = meta.find(ownerSlot);
+    if (ownerSlot >= 0 && ownerSlot < 12 && clicked != meta.end() &&
+        clicked->second.first >= 0) {
+        out.team = clicked->second.first;
+        out.factionKnown = true;
+        for (const auto& kv : meta) {
+            if (kv.second.first == out.team) slots[kv.first] = 1;
+        }
+    } else if (ownerSlot >= 12) {
+        if (ownerSlot < 24) slots[ownerSlot] = 1;
+    } else {
+        if (Prepare("SELECT DISTINCT owner_slot FROM ("
+                "SELECT source_owner AS owner_slot FROM game_events WHERE session_id=?1 "
+                "UNION SELECT victim_owner AS owner_slot FROM game_events WHERE session_id=?1);",
+                &stmt)) {
+            BindText(stmt, 1, session);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                int slot = sqlite3_column_int(stmt, 0);
+                if (slot >= 0 && slot < 12) slots[slot] = 1;
+            }
+            sqlite3_finalize(stmt);
+        }
+        for (const auto& kv : meta) slots[kv.first] = 1;
+        if (ownerSlot >= 0 && ownerSlot < 12) slots[ownerSlot] = 1;
+    }
+    if (slots.empty()) {
+        out.error = L"没有可统计的玩家";
+        return true;
+    }
+
+    std::wstring slotList;
+    for (const auto& kv : slots) {
+        if (!slotList.empty()) slotList += L",";
+        slotList += std::to_wstring(kv.first);
+    }
+    std::string slotListUtf8 = ToU8(slotList);
+
+    long long firstWall = 0, lastWall = 0;
+    std::string rangeSql =
+        "SELECT COALESCE(MIN(wall_ms),0),COALESCE(MAX(wall_ms),0) FROM game_events "
+        "WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 AND source_owner IN (" +
+        slotListUtf8 + ");";
+    if (Prepare(rangeSql.c_str(), &stmt)) {
+        BindText(stmt, 1, session);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            firstWall = sqlite3_column_int64(stmt, 0);
+            lastWall = sqlite3_column_int64(stmt, 1);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    long long t0 = 0;
+    if (firstWall > 0 && sessionStart > 0) t0 = std::min(firstWall, sessionStart);
+    else if (firstWall > 0) t0 = firstWall;
+    else t0 = sessionStart;
+    double duration = lastWall > t0 ? (double)(lastWall - t0) / 1000.0 : 0.0;
+    out.duration = std::max(0.0, duration);
+
+    static const double candidates[] = {
+        1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200,
+    };
+    double bucket = candidates[_countof(candidates) - 1];
+    for (double candidate : candidates) {
+        if (std::ceil(out.duration / candidate) <= 600.0) {
+            bucket = candidate;
+            break;
+        }
+    }
+    out.bucket = bucket;
+    long long bucketMs = std::max(1000LL, (long long)(bucket * 1000.0));
+    int bucketCount = duration > 0
+        ? (int)std::min(601.0, std::floor((double)(lastWall - t0) / (double)bucketMs) + 1.0)
+        : 1;
+    if (bucketCount < 1) bucketCount = 1;
+
+    std::map<int, std::vector<double>> sums;
+    for (const auto& kv : slots) sums[kv.first] = std::vector<double>((size_t)bucketCount, 0.0);
+
+    if (firstWall > 0) {
+        std::string groupSql =
+            "SELECT source_owner,(wall_ms-" + std::to_string(t0) + ")/" +
+            std::to_string(bucketMs) + ",SUM(actual) FROM game_events "
+            "WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 AND source_owner IN (" +
+            slotListUtf8 + ") GROUP BY 1,2 ORDER BY 1,2;";
+        if (Prepare(groupSql.c_str(), &stmt)) {
+            BindText(stmt, 1, session);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                int slot = sqlite3_column_int(stmt, 0);
+                long long b = sqlite3_column_int64(stmt, 1);
+                double sum = sqlite3_column_double(stmt, 2);
+                auto sumIt = sums.find(slot);
+                if (sumIt == sums.end() || sumIt->second.empty()) continue;
+                if (b < 0) b = 0;
+                if (b >= (long long)sumIt->second.size())
+                    b = (long long)sumIt->second.size() - 1;
+                sumIt->second[(size_t)b] += sum;
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+
+    for (const auto& kv : slots) {
+        PlayerSeries series;
+        series.slot = kv.first;
+        series.color = series.slot % 12;
+        auto mit = meta.find(series.slot);
+        if (mit != meta.end() && mit->second.second >= 0 && mit->second.second < 12)
+            series.color = mit->second.second;
+        const std::vector<double>& buckets = sums[series.slot];
+        double cumulative = 0.0;
+        series.points.push_back({ 0.0, 0.0 });
+        for (size_t b = 0; b < buckets.size(); ++b) {
+            cumulative += buckets[b];
+            double t = std::min(out.duration, (double)(b + 1) * bucket);
+            if (t <= series.points.back().t + 1e-9)
+                series.points.back().total = cumulative;
+            else
+                series.points.push_back({ t, cumulative });
+        }
+        series.total = cumulative;
+        out.players.push_back(std::move(series));
+    }
+    return true;
+}
+
+void PaintPlayerChart(HWND hwnd, HDC dc, const RECT& rc) {
+    PlayerChartData* data = (PlayerChartData*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    int width = rc.right - rc.left;
+    int height = rc.bottom - rc.top;
+    HBRUSH background = CreateSolidBrush(C_BG);
+    FillRect(dc, &rc, background);
+    DeleteObject(background);
+    SetBkMode(dc, TRANSPARENT);
+
+    HGDIOBJ oldFont = SelectObject(dc, g_fontTitle);
+    SetTextColor(dc, C_GOLD);
+    std::wstring title = Tr(L"playerChart.title") + L" · " +
+        PlayerText(data ? data->ownerSlot : -1);
+    RECT titleRc = { S(18), S(10), width - S(18), S(44) };
+    DrawTextW(dc, title.c_str(), -1, &titleRc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    SelectObject(dc, g_fontBold);
+    SetTextColor(dc, C_MUTED);
+    if (data) {
+        std::wstring meta;
+        if (data->factionKnown && data->team >= 0)
+            meta = Trf(L"playerChart.team", { { L"team", std::to_wstring(data->team + 1) } });
+        else if (!data->factionKnown)
+            meta = Tr(L"playerChart.fallback");
+        if (data->duration > 0) {
+            if (!meta.empty()) meta += L" · ";
+            meta += Trf(L"playerChart.duration",
+                { { L"duration", ChartTimeText(data->duration) } });
+        }
+        RECT metaRc = { S(20), S(44), width - S(20), S(68) };
+        DrawTextW(dc, meta.c_str(), -1, &metaRc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    SelectObject(dc, g_fontBody);
+    int left = S(86);
+    int right = width - S(28);
+    int top = S(88);
+    int bottom = height - S(168);
+    int plotW = std::max(S(120), right - left);
+    int plotH = std::max(S(100), bottom - top);
+    int plotRight = left + plotW;
+    int plotBottom = top + plotH;
+
+    double totalMax = 0;
+    double duration = 1;
+    if (data) {
+        duration = std::max(1.0, data->duration);
+        for (const PlayerSeries& player : data->players) {
+            totalMax = std::max(totalMax, player.total);
+            for (const PlayerSeriesPoint& point : player.points)
+                duration = std::max(duration, point.t);
+        }
+    }
+
+    RECT msgRc = { S(20), top, width - S(20), plotBottom };
+    if (!data || !data->error.empty() || data->players.empty() || totalMax <= 0) {
+        SetTextColor(dc, data && !data->error.empty() ? C_GOLD : C_MUTED);
+        std::wstring message;
+        if (data && !data->error.empty()) message = data->error;
+        else message = Tr(L"playerChart.empty");
+        DrawTextW(dc, message.c_str(), -1, &msgRc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(dc, oldFont);
+        return;
+    }
+
+    double yMax = NiceChartMax(totalMax);
+    HPEN gridPen = CreatePen(PS_SOLID, 1, C_LINE);
+    HGDIOBJ oldPen = SelectObject(dc, gridPen);
+    SetTextColor(dc, C_MUTED);
+
+    for (int i = 0; i <= 4; ++i) {
+        int y = plotBottom - plotH * i / 4;
+        MoveToEx(dc, left, y, nullptr);
+        LineTo(dc, plotRight, y);
+    }
+    for (int i = 0; i <= 4; ++i) {
+        int x = left + plotW * i / 4;
+        MoveToEx(dc, x, top, nullptr);
+        LineTo(dc, x, plotBottom);
+    }
+    SelectObject(dc, oldPen);
+    DeleteObject(gridPen);
+
+    for (int i = 0; i <= 4; ++i) {
+        int y = plotBottom - plotH * i / 4;
+        std::wstring label = CompactNum(yMax * i / 4.0);
+        RECT labelRc = { S(4), y - S(9), left - S(8), y + S(9) };
+        DrawTextW(dc, label.c_str(), -1, &labelRc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    for (int i = 0; i <= 4; ++i) {
+        int x = left + plotW * i / 4;
+        std::wstring label = ChartTimeText(duration * i / 4.0);
+        RECT labelRc = { x - S(40), plotBottom + S(6), x + S(40), plotBottom + S(24) };
+        DrawTextW(dc, label.c_str(), -1, &labelRc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    RECT axisDamageRc = { left, top - S(18), left + S(140), top - S(2) };
+    DrawTextW(dc, Tr(L"playerChart.axisDamage").c_str(), -1, &axisDamageRc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT axisTimeRc = { left, plotBottom + S(26), plotRight, plotBottom + S(44) };
+    DrawTextW(dc, Tr(L"playerChart.axisTime").c_str(), -1, &axisTimeRc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    for (const PlayerSeries& player : data->players) {
+        HPEN pen = CreatePen(PS_SOLID, 2, PlayerSlotColor(player.color));
+        HGDIOBJ old = SelectObject(dc, pen);
+        bool hasPrev = false;
+        int prevX = 0, prevY = 0;
+        for (const PlayerSeriesPoint& point : player.points) {
+            double xr = std::clamp(point.t / duration, 0.0, 1.0);
+            double yr = std::clamp(point.total / yMax, 0.0, 1.0);
+            int x = left + (int)std::llround(xr * plotW);
+            int y = plotBottom - (int)std::llround(yr * plotH);
+            if (hasPrev && (x != prevX || y != prevY)) {
+                MoveToEx(dc, prevX, prevY, nullptr);
+                LineTo(dc, x, prevY);
+                MoveToEx(dc, x, prevY, nullptr);
+                LineTo(dc, x, y);
+            }
+            prevX = x;
+            prevY = y;
+            hasPrev = true;
+        }
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+
+    int legendTop = plotBottom + S(46);
+    int rowsPerColumn = std::max(1, ((int)data->players.size() + 1) / 2);
+    int columnWidth = std::max(S(200), (width - S(56)) / 2);
+    int rowHeight = S(20);
+    std::vector<const PlayerSeries*> sorted;
+    for (const PlayerSeries& player : data->players) sorted.push_back(&player);
+    std::sort(sorted.begin(), sorted.end(), [](const PlayerSeries* a, const PlayerSeries* b) {
+        if (a->total != b->total) return a->total > b->total;
+        return a->slot < b->slot;
+    });
+    for (size_t i = 0; i < sorted.size(); ++i) {
+        const PlayerSeries& player = *sorted[i];
+        int column = (int)i / rowsPerColumn;
+        int row = (int)i % rowsPerColumn;
+        int x0 = S(28) + column * columnWidth;
+        int y0 = legendTop + row * rowHeight;
+        HPEN swatch = CreatePen(PS_SOLID, 3, PlayerSlotColor(player.color));
+        HGDIOBJ old = SelectObject(dc, swatch);
+        MoveToEx(dc, x0, y0 + S(9), nullptr);
+        LineTo(dc, x0 + S(22), y0 + S(9));
+        SelectObject(dc, old);
+        DeleteObject(swatch);
+
+        SetTextColor(dc, C_TEXT);
+        RECT nameRc = { x0 + S(30), y0, x0 + columnWidth - S(170), y0 + S(18) };
+        std::wstring name = PlayerText(player.slot);
+        DrawTextW(dc, name.c_str(), -1, &nameRc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SetTextColor(dc, C_GOLD);
+        RECT totalRc = { x0 + columnWidth - S(170), y0, x0 + columnWidth - S(10), y0 + S(18) };
+        std::wstring total = Num(player.total);
+        DrawTextW(dc, total.c_str(), -1, &totalRc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    SelectObject(dc, oldFont);
+}
+
+LRESULT CALLBACK PlayerChartProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    PlayerChartData* data = (PlayerChartData*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+        data = (PlayerChartData*)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+        if (data && data->live) SetTimer(hwnd, 0x7F12, 1500, nullptr);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == 0x7F12 && data && data->live && !data->session.empty()) {
+            LoadPlayerChart(data->session, data->ownerSlot, *data);
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SIZE:
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        if (rc.right > 0 && rc.bottom > 0) {
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bitmap = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+            HGDIOBJ oldBitmap = SelectObject(mem, bitmap);
+            PaintPlayerChart(hwnd, mem, rc);
+            BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, oldBitmap);
+            DeleteObject(bitmap);
+            DeleteDC(mem);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* info = (MINMAXINFO*)lp;
+        info->ptMinTrackSize.x = S(760);
+        info->ptMinTrackSize.y = S(560);
+        return 0;
+    }
+    case WM_DESTROY:
+        KillTimer(hwnd, 0x7F12);
+        if (g_playerChart == hwnd) g_playerChart = nullptr;
+        if (data) {
+            delete data;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ShowPlayerChart(HWND owner, int ownerSlot) {
+    std::wstring session = g_activeSession;
+    if (session.empty()) session = LatestSession();
+    PlayerChartData data;
+    data.session = session;
+    data.live = g_session.empty() ? 1 : 0;
+    if (!LoadPlayerChart(session, ownerSlot, data)) {
+        std::wstring message = data.error.empty() ? L"读取玩家伤害趋势失败" : data.error;
+        MessageBoxW(owner, message.c_str(), Tr(L"playerChart.title").c_str(),
+            MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if (g_playerChart && IsWindow(g_playerChart)) {
+        DestroyWindow(g_playerChart);
+        g_playerChart = nullptr;
+    }
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = PlayerChartProc;
+    wc.hInstance = g_instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(g_instance, MAKEINTRESOURCEW(1));
+    wc.hbrBackground = g_brBg;
+    wc.lpszClassName = L"DDHNativePlayerChart";
+    RegisterClassExW(&wc);
+
+    RECT ownerRect;
+    GetWindowRect(owner, &ownerRect);
+    int width = S(1040), height = S(740);
+    int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
+    int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - height) / 2;
+    PlayerChartData* heap = new PlayerChartData(std::move(data));
+    g_playerChart = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DDHNativePlayerChart",
+        Tr(L"playerChart.title").c_str(),
+        WS_OVERLAPPEDWINDOW, x, y, width, height, owner, nullptr, g_instance, heap);
+    if (!g_playerChart) {
+        delete heap;
+        return;
+    }
+    ShowWindow(g_playerChart, SW_SHOW);
+    UpdateWindow(g_playerChart);
+}
 
 void FillHistoryDrawer() {
     if (!g_histList) return;
@@ -4194,12 +4698,53 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (header->idFrom == 0 && header->code == NM_DBLCLK) {
             NMITEMACTIVATE* activate = (NMITEMACTIVATE*)lp;
-            if (header->hwndFrom == g_lists[0] && activate->iItem >= 0) {
+            if (activate->iItem >= 0) {
+                HWND list = header->hwndFrom;
+                POINT point = {};
+                GetCursorPos(&point);
+                ScreenToClient(list, &point);
+                LVHITTESTINFO hit = {};
+                hit.pt = point;
+                ListView_SubItemHitTest(list, &hit);
+                int sub = hit.iItem == activate->iItem ? hit.iSubItem : -1;
                 LVITEMW item = {};
                 item.mask = LVIF_PARAM;
                 item.iItem = activate->iItem;
-                if (ListView_GetItem(g_lists[0], &item)) {
-                    ApplyVictimFilterFromSettlement((long long)item.lParam);
+                if (ListView_GetItem(list, &item)) {
+                    if (list == g_lists[0]) {
+                        if (sub == 4) {
+                            long long seq = (long long)item.lParam;
+                            for (const Settlement& row : g_settlements) {
+                                if (row.seq == seq) {
+                                    ShowPlayerChart(g_main, row.owner);
+                                    break;
+                                }
+                            }
+                        } else {
+                            ApplyVictimFilterFromSettlement((long long)item.lParam);
+                        }
+                    } else if (list == g_lists[1]) {
+                        if (sub == 12 || sub == 14) {
+                            long long seq = (long long)item.lParam;
+                            for (const EventRow& row : g_events) {
+                                if (row.seq == seq) {
+                                    ShowPlayerChart(g_main,
+                                        sub == 12 ? row.victimOwner : row.sourceOwner);
+                                    break;
+                                }
+                            }
+                        }
+                    } else if (list == g_lists[2]) {
+                        if (sub == 12) {
+                            unsigned addr = (unsigned)item.lParam;
+                            for (const UnitRow& row : g_unitView) {
+                                if (row.addr == addr) {
+                                    ShowPlayerChart(g_main, row.owner);
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             return 0;

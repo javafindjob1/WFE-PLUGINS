@@ -628,6 +628,248 @@ internal static class SnapshotReader
         return result;
     }
 
+    public static PlayerChart ReadPlayerChart(
+        string databasePath,
+        string requestedSessionId,
+        int ownerSlot,
+        long requestId)
+    {
+        var result = new PlayerChart
+        {
+            RequestId = requestId,
+            OwnerSlot = ownerSlot,
+        };
+        if (!File.Exists(databasePath))
+        {
+            result.Error = "SQLite 文件尚未生成";
+            return result;
+        }
+        if (!Sqlite.Available)
+        {
+            result.Error = "winsqlite3.dll 不可用：" + Sqlite.Error;
+            return result;
+        }
+
+        using SqliteConnection? conn = SqliteConnection.Open(databasePath, out string error);
+        if (conn == null)
+        {
+            result.Error = "SQLite 打开失败：" + error;
+            return result;
+        }
+
+        string sessionId = requestedSessionId.Length > 0
+            ? requestedSessionId
+            : ReadLatestSession(conn);
+        result.SessionId = sessionId;
+        if (sessionId.Length == 0)
+        {
+            result.Error = "SQLite 中还没有对局会话";
+            return result;
+        }
+
+        long sessionStartMs = 0;
+        conn.Query(
+            "SELECT started_ms FROM game_sessions WHERE session_id=?1 LIMIT 1;",
+            new object?[] { sessionId },
+            row => sessionStartMs = row.GetInt64(0),
+            out _);
+        conn.Query(
+            "SELECT COALESCE(MAX(seq),0) FROM game_events WHERE session_id=?1;",
+            new object?[] { sessionId },
+            row => result.EventRevision = row.GetInt64(0),
+            out _);
+
+        // game_players is written by newer ddh builds; older databases lack it.
+        bool hasPlayersTable = false;
+        conn.Query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='game_players';",
+            Array.Empty<object?>(),
+            row => hasPlayersTable = row.GetInt32(0) > 0,
+            out _);
+        var playerMeta = new Dictionary<int, (int Team, int Color)>();
+        if (hasPlayersTable)
+        {
+            conn.Query(
+                "SELECT slot,team,color FROM game_players WHERE session_id=?1 ORDER BY slot;",
+                new object?[] { sessionId },
+                row =>
+                {
+                    int slot = row.GetInt32(0);
+                    if (slot >= 0 && slot < 12)
+                        playerMeta[slot] = (row.GetInt32(1), row.GetInt32(2));
+                },
+                out _);
+        }
+
+        var factionSlots = new SortedSet<int>();
+        int team = -1;
+        bool factionKnown = false;
+        if (ownerSlot >= 0 && ownerSlot < 12 &&
+            playerMeta.TryGetValue(ownerSlot, out (int Team, int Color) clicked) &&
+            clicked.Team >= 0)
+        {
+            team = clicked.Team;
+            factionKnown = true;
+            foreach (KeyValuePair<int, (int Team, int Color)> item in playerMeta)
+            {
+                if (item.Value.Team == team) factionSlots.Add(item.Key);
+            }
+        }
+        else if (ownerSlot >= 12)
+        {
+            // Neutral slots are not in game_players; show that single slot.
+            factionSlots.Add(ownerSlot);
+        }
+        else
+        {
+            // Old sessions without game_players: treat every playable player
+            // that appears in this session as one fallback faction.
+            conn.Query(
+                "SELECT DISTINCT owner_slot FROM (" +
+                "SELECT source_owner AS owner_slot FROM game_events WHERE session_id=?1 " +
+                "UNION SELECT victim_owner AS owner_slot FROM game_events WHERE session_id=?1);",
+                new object?[] { sessionId },
+                row =>
+                {
+                    int slot = row.GetInt32(0);
+                    if (slot >= 0 && slot < 12) factionSlots.Add(slot);
+                },
+                out _);
+            foreach (int slot in playerMeta.Keys) factionSlots.Add(slot);
+            if (ownerSlot >= 0 && ownerSlot < 12) factionSlots.Add(ownerSlot);
+        }
+        result.FactionKnown = factionKnown;
+        result.Team = team;
+
+        if (factionSlots.Count == 0)
+        {
+            result.Error = "没有可统计的玩家";
+            return result;
+        }
+
+        List<int> slots = factionSlots.ToList();
+        var eventArgs = new List<object?> { sessionId };
+        string slotPlaceholders;
+        {
+            var parts = new List<string>();
+            for (int i = 0; i < slots.Count; i++)
+            {
+                eventArgs.Add((long)slots[i]);
+                parts.Add("?" + eventArgs.Count);
+            }
+            slotPlaceholders = string.Join(",", parts);
+        }
+
+        long firstWall = 0;
+        long lastWall = 0;
+        conn.Query(
+            "SELECT COALESCE(MIN(wall_ms),0),COALESCE(MAX(wall_ms),0) FROM game_events " +
+            "WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 " +
+            "AND source_owner IN (" + slotPlaceholders + ");",
+            eventArgs.ToArray(),
+            row =>
+            {
+                firstWall = row.GetInt64(0);
+                lastWall = row.GetInt64(1);
+            },
+            out error);
+        if (error.Length > 0)
+        {
+            result.Error = "读取玩家伤害时间失败：" + error;
+            return result;
+        }
+
+        long t0 = 0;
+        if (firstWall > 0 && sessionStartMs > 0) t0 = Math.Min(firstWall, sessionStartMs);
+        else if (firstWall > 0) t0 = firstWall;
+        else t0 = sessionStartMs;
+        double duration = lastWall > t0 ? (lastWall - t0) / 1000.0 : 0;
+        result.DurationSeconds = Math.Max(0, duration);
+
+        double[] bucketCandidates = { 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 };
+        double bucketSeconds = bucketCandidates[^1];
+        foreach (double candidate in bucketCandidates)
+        {
+            if (Math.Ceiling(result.DurationSeconds / candidate) <= 600)
+            {
+                bucketSeconds = candidate;
+                break;
+            }
+        }
+        result.BucketSeconds = bucketSeconds;
+        long bucketMs = Math.Max(1000, (long)(bucketSeconds * 1000));
+        int bucketCount = duration > 0
+            ? Math.Min(601, (int)Math.Floor((lastWall - t0) / (double)bucketMs) + 1)
+            : 1;
+        var sums = new Dictionary<int, double[]>();
+        foreach (int slot in slots) sums[slot] = new double[bucketCount];
+
+        if (firstWall > 0)
+        {
+            var groupedArgs = new List<object?> { sessionId, t0, bucketMs };
+            var parts = new List<string>();
+            foreach (int slot in slots)
+            {
+                groupedArgs.Add((long)slot);
+                parts.Add("?" + groupedArgs.Count);
+            }
+            conn.Query(
+                "SELECT source_owner,(wall_ms-?2)/?3,SUM(actual) FROM game_events " +
+                "WHERE session_id=?1 AND hp_valid=1 AND actual>0.005 " +
+                "AND source_owner IN (" + string.Join(",", parts) + ") " +
+                "GROUP BY 1,2 ORDER BY 1,2;",
+                groupedArgs.ToArray(),
+                row =>
+                {
+                    int slot = row.GetInt32(0);
+                    long bucket = row.GetInt64(1);
+                    double sum = row.GetDouble(2);
+                    if (!sums.TryGetValue(slot, out double[]? buckets)) return;
+                    if (bucket < 0) bucket = 0;
+                    if (bucket >= buckets.Length) bucket = buckets.Length - 1;
+                    buckets[bucket] += sum;
+                },
+                out error);
+            if (error.Length > 0)
+            {
+                result.Error = "读取玩家伤害时间失败：" + error;
+                return result;
+            }
+        }
+
+        foreach (int slot in slots)
+        {
+            var player = new PlayerChartPlayer
+            {
+                Slot = slot,
+                Color = playerMeta.TryGetValue(slot, out (int Team, int Color) meta) &&
+                        meta.Color >= 0 && meta.Color < 12
+                    ? meta.Color
+                    : slot % 12,
+            };
+            double[] buckets = sums[slot];
+            double cumulative = 0;
+            var points = new List<PlayerChartPoint> { new() { T = 0, Total = 0 } };
+            for (int b = 0; b < buckets.Length; b++)
+            {
+                cumulative += buckets[b];
+                double t = Math.Min(result.DurationSeconds, (b + 1) * bucketSeconds);
+                if (t <= points[^1].T)
+                {
+                    points[^1].Total = cumulative;
+                }
+                else
+                {
+                    points.Add(new PlayerChartPoint { T = t, Total = cumulative });
+                }
+            }
+            player.Total = cumulative;
+            player.Points = points;
+            result.Players.Add(player);
+        }
+        return result;
+    }
+
     private static void ApplyCachedSettlementMetrics(
         SqliteConnection conn,
         SettlementSnapshot snapshot,

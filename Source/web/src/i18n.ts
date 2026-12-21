@@ -159,6 +159,17 @@ const zh = {
   'server.waitingCombat': 'SQLite 已连接，等待战斗事件',
   'server.waitingCurrentCombat': '等待本局写入单位或战斗事件',
   'server.readingDatabase': '正在读取 SQLite…',
+  'playerChart.title': '玩家阵营伤害趋势',
+  'playerChart.close': '关闭玩家伤害趋势',
+  'playerChart.loading': '正在读取玩家伤害趋势…',
+  'playerChart.empty': '该阵营还没有可统计的伤害事件',
+  'playerChart.duration': '时长 {duration}',
+  'playerChart.team': '阵营 {team}',
+  'playerChart.fallback': '旧对局无阵营记录，显示本局全部玩家',
+  'playerChart.total': '总伤害',
+  'playerChart.axisTime': '时间',
+  'playerChart.axisDamage': '累计伤害',
+  'playerChart.hint': '双击玩家查看同阵营伤害趋势',
 } as const
 
 export type MessageKey = keyof typeof zh
@@ -321,6 +332,17 @@ const en: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite connected, waiting for combat events',
   'server.waitingCurrentCombat': 'Waiting for units or combat events in this match',
   'server.readingDatabase': 'Reading SQLite…',
+  'playerChart.title': 'Player Faction Damage Trend',
+  'playerChart.close': 'Close player damage trend',
+  'playerChart.loading': 'Loading player damage trend…',
+  'playerChart.empty': 'No damage events to chart for this faction.',
+  'playerChart.duration': 'Duration {duration}',
+  'playerChart.team': 'Faction {team}',
+  'playerChart.fallback': 'No faction record for this old match; showing all players.',
+  'playerChart.total': 'Total damage',
+  'playerChart.axisTime': 'Time',
+  'playerChart.axisDamage': 'Cumulative damage',
+  'playerChart.hint': 'Double-click a player to see the faction damage trend',
 }
 
 const ru: Record<MessageKey, string> = {
@@ -481,6 +503,17 @@ const ru: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite подключён, ожидание боевых событий',
   'server.waitingCurrentCombat': 'Ожидание юнитов или боевых событий в этом матче',
   'server.readingDatabase': 'Чтение SQLite…',
+  'playerChart.title': 'Тренд урона фракции',
+  'playerChart.close': 'Закрыть тренд урона',
+  'playerChart.loading': 'Загрузка тренда урона…',
+  'playerChart.empty': 'Для этой фракции нет событий урона.',
+  'playerChart.duration': 'Длительность {duration}',
+  'playerChart.team': 'Фракция {team}',
+  'playerChart.fallback': 'В старом матче нет записи фракции; показаны все игроки.',
+  'playerChart.total': 'Всего урона',
+  'playerChart.axisTime': 'Время',
+  'playerChart.axisDamage': 'Накопленный урон',
+  'playerChart.hint': 'Дважды щёлкните игрока, чтобы открыть тренд урона фракции',
 }
 
 const se: Record<MessageKey, string> = {
@@ -641,6 +674,17 @@ const se: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite ansluten, väntar på stridshändelser',
   'server.waitingCurrentCombat': 'Väntar på enheter eller stridshändelser i matchen',
   'server.readingDatabase': 'Läser SQLite…',
+  'playerChart.title': 'Spelarfraktion skadetrend',
+  'playerChart.close': 'Stäng spelarskadetrend',
+  'playerChart.loading': 'Läser spelarskadetrend…',
+  'playerChart.empty': 'Inga skadehändelser att visa för denna fraktion.',
+  'playerChart.duration': 'Längd {duration}',
+  'playerChart.team': 'Fraktion {team}',
+  'playerChart.fallback': 'Ingen fraktionspost för gamla matcher; visar alla spelare.',
+  'playerChart.total': 'Total skada',
+  'playerChart.axisTime': 'Tid',
+  'playerChart.axisDamage': 'Ackumulerad skada',
+  'playerChart.hint': 'Dubbelklicka på en spelare för att visa fraktionens skadetrend',
 }
 
 const de: Record<MessageKey, string> = {
@@ -801,6 +845,17 @@ const de: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite verbunden, warte auf Kampfereignisse',
   'server.waitingCurrentCombat': 'Warte auf Einheiten oder Kampfereignisse in diesem Spiel',
   'server.readingDatabase': 'SQLite wird gelesen…',
+  'playerChart.title': 'Spielerfraktion-Schadenstrend',
+  'playerChart.close': 'Spieler-Schadenstrend schließen',
+  'playerChart.loading': 'Spieler-Schadenstrend wird geladen…',
+  'playerChart.empty': 'Für diese Fraktion gibt es keine Schadensereignisse.',
+  'playerChart.duration': 'Dauer {duration}',
+  'playerChart.team': 'Fraktion {team}',
+  'playerChart.fallback': 'Für alte Matches ohne Fraktion werden alle Spieler angezeigt.',
+  'playerChart.total': 'Gesamtschaden',
+  'playerChart.axisTime': 'Zeit',
+  'playerChart.axisDamage': 'Kumulativer Schaden',
+  'playerChart.hint': 'Doppelklicken Sie auf einen Spieler, um den Fraktionstrend zu öffnen',
 }
 
 const vn: Record<MessageKey, string> = {
@@ -961,6 +1016,17 @@ const vn: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite đã kết nối, chờ sự kiện giao chiến',
   'server.waitingCurrentCombat': 'Đang chờ đơn vị hoặc sự kiện giao chiến trong trận',
   'server.readingDatabase': 'Đang đọc SQLite…',
+  'playerChart.title': 'Xu hướng sát thương phe người chơi',
+  'playerChart.close': 'Đóng xu hướng sát thương',
+  'playerChart.loading': 'Đang đọc xu hướng sát thương…',
+  'playerChart.empty': 'Phe này không có sự kiện sát thương để hiển thị.',
+  'playerChart.duration': 'Thời lượng {duration}',
+  'playerChart.team': 'Phe {team}',
+  'playerChart.fallback': 'Trận cũ không có ghi phe; hiển thị tất cả người chơi.',
+  'playerChart.total': 'Tổng sát thương',
+  'playerChart.axisTime': 'Thời gian',
+  'playerChart.axisDamage': 'Sát thương tích lũy',
+  'playerChart.hint': 'Nhấp đúp vào người chơi để xem xu hướng sát thương của phe',
 }
 
 const kr: Record<MessageKey, string> = {
@@ -1121,6 +1187,17 @@ const kr: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite 연결됨, 전투 이벤트 대기 중',
   'server.waitingCurrentCombat': '이번 경기의 유닛 또는 전투 이벤트 대기 중',
   'server.readingDatabase': 'SQLite 읽는 중…',
+  'playerChart.title': '플레이어 진영 피해 추이',
+  'playerChart.close': '플레이어 피해 추이 닫기',
+  'playerChart.loading': '플레이어 피해 추이 읽는 중…',
+  'playerChart.empty': '이 진영에는 집계할 피해 이벤트가 없습니다.',
+  'playerChart.duration': '길이 {duration}',
+  'playerChart.team': '진영 {team}',
+  'playerChart.fallback': '구버전 대전에는 진영 기록이 없어 모든 플레이어를 표시합니다.',
+  'playerChart.total': '총 피해',
+  'playerChart.axisTime': '시간',
+  'playerChart.axisDamage': '누적 피해',
+  'playerChart.hint': '플레이어를 두 번 클릭하면 진영 피해 추이를 엽니다',
 }
 
 const es: Record<MessageKey, string> = {
@@ -1281,6 +1358,17 @@ const es: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite conectado, esperando eventos de combate',
   'server.waitingCurrentCombat': 'Esperando unidades o eventos de combate de esta partida',
   'server.readingDatabase': 'Leyendo SQLite…',
+  'playerChart.title': 'Tendencia de daño de la facción',
+  'playerChart.close': 'Cerrar tendencia de daño',
+  'playerChart.loading': 'Cargando tendencia de daño…',
+  'playerChart.empty': 'Esta facción no tiene eventos de daño para mostrar.',
+  'playerChart.duration': 'Duración {duration}',
+  'playerChart.team': 'Facción {team}',
+  'playerChart.fallback': 'La partida antigua no tiene facción registrada; se muestran todos los jugadores.',
+  'playerChart.total': 'Daño total',
+  'playerChart.axisTime': 'Tiempo',
+  'playerChart.axisDamage': 'Daño acumulado',
+  'playerChart.hint': 'Haz doble clic en un jugador para ver la tendencia de daño de su facción',
 }
 
 const pt: Record<MessageKey, string> = {
@@ -1441,6 +1529,17 @@ const pt: Record<MessageKey, string> = {
   'server.waitingCombat': 'SQLite conectado, aguardando eventos de combate',
   'server.waitingCurrentCombat': 'Aguardando unidades ou eventos de combate desta partida',
   'server.readingDatabase': 'Lendo SQLite…',
+  'playerChart.title': 'Tendência de dano da facção',
+  'playerChart.close': 'Fechar tendência de dano',
+  'playerChart.loading': 'Carregando tendência de dano…',
+  'playerChart.empty': 'Esta facção não tem eventos de dano para mostrar.',
+  'playerChart.duration': 'Duração {duration}',
+  'playerChart.team': 'Facção {team}',
+  'playerChart.fallback': 'Partida antiga sem registro de facção; mostrando todos os jogadores.',
+  'playerChart.total': 'Dano total',
+  'playerChart.axisTime': 'Tempo',
+  'playerChart.axisDamage': 'Dano acumulado',
+  'playerChart.hint': 'Clique duas vezes em um jogador para ver a tendência de dano da facção',
 }
 
 const messages: Record<AppLanguage, Record<MessageKey, string>> = {

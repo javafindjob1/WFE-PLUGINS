@@ -4112,6 +4112,134 @@ static void DdhPlayerDisplayNameCached(int32_t owner, char* out, size_t cap)
     DdhPlayerNameCached(owner, out, cap);
 }
 
+static uint32_t      g_ddhNatGetPlayerTeam = 0;
+static uint32_t      g_ddhNatGetPlayerColor = 0;
+static uint32_t      g_ddhNatConvertPlayerColor = 0;
+static uint32_t      g_ddhNatGetPlayerSlotState = 0;
+static uint32_t      g_ddhNatConvertPlayerSlotState = 0;
+
+static uint32_t DdhGetPlayerTeamNative(void)
+{
+    if (!g_ddhNatGetPlayerTeam) g_ddhNatGetPlayerTeam = FindNativeFunc("GetPlayerTeam");
+    return g_ddhNatGetPlayerTeam;
+}
+
+static uint32_t DdhGetPlayerColorNative(void)
+{
+    if (!g_ddhNatGetPlayerColor) g_ddhNatGetPlayerColor = FindNativeFunc("GetPlayerColor");
+    return g_ddhNatGetPlayerColor;
+}
+
+static uint32_t DdhConvertPlayerColorNative(void)
+{
+    if (!g_ddhNatConvertPlayerColor)
+        g_ddhNatConvertPlayerColor = FindNativeFunc("ConvertPlayerColor");
+    return g_ddhNatConvertPlayerColor;
+}
+
+static uint32_t DdhGetPlayerSlotStateNative(void)
+{
+    if (!g_ddhNatGetPlayerSlotState)
+        g_ddhNatGetPlayerSlotState = FindNativeFunc("GetPlayerSlotState");
+    return g_ddhNatGetPlayerSlotState;
+}
+
+static uint32_t DdhConvertPlayerSlotStateNative(void)
+{
+    if (!g_ddhNatConvertPlayerSlotState)
+        g_ddhNatConvertPlayerSlotState = FindNativeFunc("ConvertPlayerSlotState");
+    return g_ddhNatConvertPlayerSlotState;
+}
+
+static int DdhPlayerColorIndex(uint32_t playerHandle)
+{
+    const uint32_t fnColor = DdhGetPlayerColorNative();
+    const uint32_t fnConvert = DdhConvertPlayerColorNative();
+    if (!fnColor || !fnConvert || !playerHandle) return -1;
+
+    uint32_t colorHandle = 0;
+    __try { colorHandle = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)fnColor)(playerHandle); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { colorHandle = 0; }
+    if (!colorHandle) return -1;
+
+    for (int color = 0; color < 12; ++color)
+    {
+        uint32_t candidate = 0;
+        __try { candidate = ((uint32_t (__cdecl*)(int))(uintptr_t)fnConvert)(color); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { candidate = 0; }
+        if (candidate && candidate == colorHandle) return color;
+    }
+    return -1;
+}
+
+static void DdhCapturePlayerMeta(void)
+{
+    DdhDbSessionKey session = DdhDbCurrentSession();
+    if (!session.id[0]) return;
+
+    static char lastSession[24] = { 0 };
+    static int done = 0;
+    static int tries = 0;
+    static DWORD lastTry = 0;
+    if (strcmp(lastSession, session.id) != 0)
+    {
+        strncpy_s(lastSession, sizeof(lastSession), session.id, _TRUNCATE);
+        done = 0;
+        tries = 0;
+        lastTry = 0;
+    }
+    if (done) return;
+
+    const DWORD now = GetTickCount();
+    if (tries > 0 && (DWORD)(now - lastTry) < 1000u) return;
+    if (tries >= 32) return;
+    lastTry = now;
+    tries++;
+
+    const uint32_t fnPlayer = DdhGetPlayerNative();
+    const uint32_t fnTeam = DdhGetPlayerTeamNative();
+    if (!fnPlayer || !fnTeam) return;
+    const uint32_t fnState = DdhGetPlayerSlotStateNative();
+    const uint32_t fnStateConvert = DdhConvertPlayerSlotStateNative();
+
+    DdhDbPlayerRow rows[DDH_DB_PLAYER_MAX];
+    int count = 0;
+    for (int slot = 0; slot < 12 && count < DDH_DB_PLAYER_MAX; ++slot)
+    {
+        uint32_t handle = 0;
+        __try { handle = ((uint32_t (__cdecl*)(int))(uintptr_t)fnPlayer)(slot); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { handle = 0; }
+        if (!handle) continue;
+
+        if (fnState && fnStateConvert)
+        {
+            uint32_t stateHandle = 0;
+            __try { stateHandle = ((uint32_t (__cdecl*)(uint32_t))(uintptr_t)fnState)(handle); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { stateHandle = 0; }
+            uint32_t emptyHandle = 0;
+            __try { emptyHandle = ((uint32_t (__cdecl*)(int))(uintptr_t)fnStateConvert)(0); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { emptyHandle = 0; }
+            if (emptyHandle && stateHandle == emptyHandle) continue;
+        }
+
+        int team = -1;
+        __try { team = (int)((uint32_t (__cdecl*)(uint32_t))(uintptr_t)fnTeam)(handle); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { team = -1; }
+
+        rows[count].slot = slot;
+        rows[count].team = team;
+        rows[count].color = DdhPlayerColorIndex(handle);
+        count++;
+    }
+    if (count <= 0) return;
+
+    DdhDbPublishPlayers(session.id, rows, count);
+    done = 1;
+    static volatile LONG logged = 0;
+    if (InterlockedIncrement(&logged) <= 4)
+        LogLine("玩家阵营：已记录 %d 名玩家（会话 %s）", count, session.id);
+}
+
 static uint32_t DdhGetPlayersNative(void)
 {
     if (g_ddhNatGetPlayers) return g_ddhNatGetPlayers;
@@ -5944,6 +6072,15 @@ static void DdhRestoreGameWnd(void)
 static void DdhProcessDeferred(void)
 {
     DdhCompletePendingEvents();
+
+    __try
+    {
+        DdhCapturePlayerMeta();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        LogLine("玩家阵营：记录异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
+    }
 
     __try
     {

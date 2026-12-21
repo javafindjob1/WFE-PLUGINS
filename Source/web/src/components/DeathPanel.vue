@@ -32,6 +32,7 @@ const emit = defineEmits<{
     victimFilter: EventUnitFilter | null
   }]
   'select-settlement': [seq: number]
+  'open-player-chart': [ownerSlot: number]
 }>()
 
 const pageSize = 200
@@ -190,7 +191,10 @@ onBeforeUnmount(() => {
               </td>
               <td class="mono accent">{{ row.victimCode }}</td>
               <td class="mono muted">{{ formatAddr(row.victim) }}</td>
-              <td>{{ playerText(row.victimOwner) }}</td>
+              <td class="player-cell" :title="t('playerChart.hint')"
+                  @dblclick.stop="emit('open-player-chart', row.victimOwner)">
+                {{ playerText(row.victimOwner) }}
+              </td>
               <td>{{ row.kind === '死亡' ? t('kind.death') : row.kind }}</td>
               <td>{{ row.instanceIndex }}</td>
               <td>{{ row.hits }}</td>
