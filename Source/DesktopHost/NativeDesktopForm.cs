@@ -1233,13 +1233,7 @@ internal sealed class NativeDesktopForm : Form
         private string BuildMeta(PlayerChart chart)
         {
             string meta = "";
-            if (chart.FactionKnown && chart.Team >= 0) meta = "阵营 " + (chart.Team + 1);
-            else if (!chart.FactionKnown) meta = "旧对局无阵营记录，显示本局全部玩家";
-            if (chart.DurationSeconds > 0)
-            {
-                if (meta.Length > 0) meta += " · ";
-                meta += "时长 " + FormatTime(chart.DurationSeconds);
-            }
+            if (chart.DurationSeconds > 0) meta = "时长 " + FormatTime(chart.DurationSeconds);
             if (chart.Error.Length > 0)
             {
                 if (meta.Length > 0) meta += " · ";

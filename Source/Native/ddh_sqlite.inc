@@ -57,34 +57,6 @@ static int           g_dbFailedLogged = 0;
 static DWORD         g_dbRetryAt = 0;
 static char          g_dbActiveSession[24] = { 0 };
 
-/* Player team/color snapshot captured on the game thread after the first
-   damage event of a session and written by the DB thread. */
-struct DdhDbPlayerRow
-{
-    int32_t slot;
-    int32_t team;
-    int32_t color;
-};
-#define DDH_DB_PLAYER_MAX 16
-static DdhDbPlayerRow g_dbPlayerRows[DDH_DB_PLAYER_MAX];
-static int             g_dbPlayerCount = 0;
-static char            g_dbPlayerSession[24] = { 0 };
-static uint32_t        g_dbPlayerVersion = 0;
-static uint32_t        g_dbPlayerWritten = 0;
-static SRWLOCK         g_dbPlayerLock = SRWLOCK_INIT;
-
-static void DdhDbPublishPlayers(const char* sessionId, const DdhDbPlayerRow* rows, int count)
-{
-    if (!sessionId || !sessionId[0] || !rows || count <= 0) return;
-    if (count > DDH_DB_PLAYER_MAX) count = DDH_DB_PLAYER_MAX;
-    AcquireSRWLockExclusive(&g_dbPlayerLock);
-    strncpy_s(g_dbPlayerSession, sizeof(g_dbPlayerSession), sessionId, _TRUNCATE);
-    for (int i = 0; i < count; ++i) g_dbPlayerRows[i] = rows[i];
-    g_dbPlayerCount = count;
-    g_dbPlayerVersion++;
-    ReleaseSRWLockExclusive(&g_dbPlayerLock);
-}
-
 static void LogLine(const char* fmt, ...);
 static const char* DdhCodeText(uint32_t code);
 
@@ -370,19 +342,12 @@ static int DdhDbOpen(void)
         "key TEXT PRIMARY KEY,"
         "value TEXT NOT NULL"
         ");"
-        "CREATE TABLE IF NOT EXISTS game_players("
-        "session_id TEXT NOT NULL,"
-        "slot INTEGER NOT NULL,"
-        "team INTEGER NOT NULL,"
-        "color INTEGER NOT NULL,"
-        "PRIMARY KEY(session_id,slot)"
-        ");"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ingame_death_summary','1');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language','CN');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_en','0');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_id','0');"
         "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_skin','ember');"
-        "PRAGMA user_version=9;";
+        "PRAGMA user_version=8;";
 
     char* err = NULL;
     g_sqlExec(db, schema, NULL, NULL, &err);
@@ -419,10 +384,6 @@ static int DdhDbOpen(void)
     /* 清掉旧版本产生的空会话：只有实际事件/单位/结算才进入历史列表。 */
     g_sqlExec(db,
         "DELETE FROM game_sessions WHERE session_id NOT IN ("
-        "SELECT session_id FROM game_events "
-        "UNION SELECT session_id FROM game_units "
-        "UNION SELECT session_id FROM game_settlements);"
-        "DELETE FROM game_players WHERE session_id NOT IN ("
         "SELECT session_id FROM game_events "
         "UNION SELECT session_id FROM game_units "
         "UNION SELECT session_id FROM game_settlements);",
@@ -975,76 +936,10 @@ static void DdhDbPruneOldSessions(void)
         "(SELECT session_id FROM game_sessions ORDER BY updated_ms DESC LIMIT %d);"
         "DELETE FROM game_units WHERE session_id NOT IN "
         "(SELECT session_id FROM game_sessions ORDER BY updated_ms DESC LIMIT %d);"
-        "DELETE FROM game_players WHERE session_id NOT IN "
-        "(SELECT session_id FROM game_sessions ORDER BY updated_ms DESC LIMIT %d);"
         "DELETE FROM game_sessions WHERE session_id NOT IN "
         "(SELECT session_id FROM game_sessions ORDER BY updated_ms DESC LIMIT %d);",
-        DDH_DB_MAX_SESSIONS, DDH_DB_MAX_SESSIONS, DDH_DB_MAX_SESSIONS, DDH_DB_MAX_SESSIONS,
-        DDH_DB_MAX_SESSIONS);
+        DDH_DB_MAX_SESSIONS, DDH_DB_MAX_SESSIONS, DDH_DB_MAX_SESSIONS, DDH_DB_MAX_SESSIONS);
     g_sqlExec(g_db, sql, NULL, NULL, NULL);
-}
-
-static void DdhDbWritePlayers(void)
-{
-    if (!DdhDbOpen()) return;
-
-    DdhDbPlayerRow rows[DDH_DB_PLAYER_MAX];
-    char session[24] = { 0 };
-    int count = 0;
-    uint32_t version = 0;
-    AcquireSRWLockShared(&g_dbPlayerLock);
-    if (g_dbPlayerVersion == g_dbPlayerWritten || !g_dbPlayerSession[0])
-    {
-        ReleaseSRWLockShared(&g_dbPlayerLock);
-        return;
-    }
-    strncpy_s(session, sizeof(session), g_dbPlayerSession, _TRUNCATE);
-    count = g_dbPlayerCount;
-    if (count > DDH_DB_PLAYER_MAX) count = DDH_DB_PLAYER_MAX;
-    for (int i = 0; i < count; ++i) rows[i] = g_dbPlayerRows[i];
-    version = g_dbPlayerVersion;
-    ReleaseSRWLockShared(&g_dbPlayerLock);
-
-    if (g_sqlExec(g_db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != DDH_SQLITE_OK)
-        return;
-
-    int ok = 1;
-    sqlite3_stmt* del = NULL;
-    if (g_sqlPrepare(g_db, "DELETE FROM game_players WHERE session_id=?1;",
-                     -1, &del, NULL) != DDH_SQLITE_OK || !del)
-        ok = 0;
-    if (ok)
-    {
-        g_sqlBindText(del, 1, session, -1, DDH_SQLITE_TRANSIENT);
-        if (g_sqlStep(del) != DDH_SQLITE_DONE) ok = 0;
-    }
-    if (del) g_sqlFinalize(del);
-
-    sqlite3_stmt* ins = NULL;
-    if (ok)
-    {
-        if (g_sqlPrepare(g_db,
-                "INSERT OR REPLACE INTO game_players(session_id,slot,team,color) "
-                "VALUES(?1,?2,?3,?4);",
-                -1, &ins, NULL) != DDH_SQLITE_OK || !ins)
-            ok = 0;
-    }
-    for (int i = 0; i < count && ok; ++i)
-    {
-        g_sqlReset(ins);
-        g_sqlClear(ins);
-        g_sqlBindText(ins, 1, session, -1, DDH_SQLITE_TRANSIENT);
-        g_sqlBindI64(ins, 2, (long long)rows[i].slot);
-        g_sqlBindI64(ins, 3, (long long)rows[i].team);
-        g_sqlBindI64(ins, 4, (long long)rows[i].color);
-        if (g_sqlStep(ins) != DDH_SQLITE_DONE) ok = 0;
-    }
-    if (ins) g_sqlFinalize(ins);
-
-    if (ok && g_sqlExec(g_db, "COMMIT;", NULL, NULL, NULL) == DDH_SQLITE_OK)
-        g_dbPlayerWritten = version;
-    else
-        g_sqlExec(g_db, "ROLLBACK;", NULL, NULL, NULL);
 }
 
 static void DdhDbWriteSession(void)
@@ -1109,8 +1004,6 @@ static DWORD WINAPI DdhDbThreadProc(LPVOID)
         __try { DdhDbWriteEventUnits(); }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
         __try { DdhDbWriteSession(); }
-        __except (EXCEPTION_EXECUTE_HANDLER) { }
-        __try { DdhDbWritePlayers(); }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
     return 0;

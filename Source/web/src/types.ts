@@ -251,8 +251,6 @@ export interface PlayerChart {
   requestId: number
   sessionId: string
   ownerSlot: number
-  factionKnown: boolean
-  team: number
   durationSeconds: number
   bucketSeconds: number
   eventRevision: number

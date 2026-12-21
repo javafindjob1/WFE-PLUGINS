@@ -718,19 +718,12 @@ const char* kDbSchema =
     "key TEXT PRIMARY KEY,"
     "value TEXT NOT NULL"
     ");"
-    "CREATE TABLE IF NOT EXISTS game_players("
-    "session_id TEXT NOT NULL,"
-    "slot INTEGER NOT NULL,"
-    "team INTEGER NOT NULL,"
-    "color INTEGER NOT NULL,"
-    "PRIMARY KEY(session_id,slot)"
-    ");"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ingame_death_summary','1');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language','CN');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_en','0');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_language_id','0');"
     "INSERT OR IGNORE INTO app_settings(key,value) VALUES('ui_skin','ember');"
-    "PRAGMA user_version=9;";
+    "PRAGMA user_version=8;";
 
 bool WriteSchemaComments(sqlite3* db);
 
@@ -3409,8 +3402,6 @@ struct PlayerSeries {
 
 struct PlayerChartData {
     int ownerSlot = -1;
-    bool factionKnown = false;
-    int team = -1;
     double duration = 0;
     double bucket = 1;
     std::wstring error;
@@ -3474,36 +3465,11 @@ bool LoadPlayerChart(std::wstring sessionIn, int ownerSlot, PlayerChartData& out
         sqlite3_finalize(stmt);
     }
 
-    bool hasPlayersTable = false;
-    if (Prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='game_players';",
-            &stmt)) {
-        if (sqlite3_step(stmt) == SQLITE_ROW) hasPlayersTable = sqlite3_column_int(stmt, 0) > 0;
-        sqlite3_finalize(stmt);
-    }
-    std::map<int, std::pair<int, int>> meta;
-    if (hasPlayersTable &&
-        Prepare("SELECT slot,team,color FROM game_players WHERE session_id=?1 ORDER BY slot;",
-            &stmt)) {
-        BindText(stmt, 1, session);
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            int slot = sqlite3_column_int(stmt, 0);
-            if (slot >= 0 && slot < 12) {
-                meta[slot] = { sqlite3_column_int(stmt, 1), sqlite3_column_int(stmt, 2) };
-            }
-        }
-        sqlite3_finalize(stmt);
-    }
-
+    // Read the player roster directly from this session's damage details:
+    // playable slots (0..11) seen as damage source or victim, plus the
+    // double-clicked slot. Neutral slots (>=12) chart only themselves.
     std::map<int, int> slots;
-    auto clicked = meta.find(ownerSlot);
-    if (ownerSlot >= 0 && ownerSlot < 12 && clicked != meta.end() &&
-        clicked->second.first >= 0) {
-        out.team = clicked->second.first;
-        out.factionKnown = true;
-        for (const auto& kv : meta) {
-            if (kv.second.first == out.team) slots[kv.first] = 1;
-        }
-    } else if (ownerSlot >= 12) {
+    if (ownerSlot >= 12) {
         if (ownerSlot < 24) slots[ownerSlot] = 1;
     } else {
         if (Prepare("SELECT DISTINCT owner_slot FROM ("
@@ -3517,7 +3483,6 @@ bool LoadPlayerChart(std::wstring sessionIn, int ownerSlot, PlayerChartData& out
             }
             sqlite3_finalize(stmt);
         }
-        for (const auto& kv : meta) slots[kv.first] = 1;
         if (ownerSlot >= 0 && ownerSlot < 12) slots[ownerSlot] = 1;
     }
     if (slots.empty()) {
@@ -3600,9 +3565,6 @@ bool LoadPlayerChart(std::wstring sessionIn, int ownerSlot, PlayerChartData& out
         PlayerSeries series;
         series.slot = kv.first;
         series.color = series.slot % 12;
-        auto mit = meta.find(series.slot);
-        if (mit != meta.end() && mit->second.second >= 0 && mit->second.second < 12)
-            series.color = mit->second.second;
         const std::vector<double>& buckets = sums[series.slot];
         double cumulative = 0.0;
         series.points.push_back({ 0.0, 0.0 });
@@ -3641,13 +3603,8 @@ void PaintPlayerChart(HWND hwnd, HDC dc, const RECT& rc) {
     SetTextColor(dc, C_MUTED);
     if (data) {
         std::wstring meta;
-        if (data->factionKnown && data->team >= 0)
-            meta = Trf(L"playerChart.team", { { L"team", std::to_wstring(data->team + 1) } });
-        else if (!data->factionKnown)
-            meta = Tr(L"playerChart.fallback");
         if (data->duration > 0) {
-            if (!meta.empty()) meta += L" · ";
-            meta += Trf(L"playerChart.duration",
+            meta = Trf(L"playerChart.duration",
                 { { L"duration", ChartTimeText(data->duration) } });
         }
         RECT metaRc = { S(20), S(44), width - S(20), S(68) };

@@ -85,16 +85,10 @@ const hasData = computed(() => players.value.length > 0 && totalMax.value > 0)
 
 const metaText = computed(() => {
   const chart = props.chart
-  const parts: string[] = []
-  if (chart?.factionKnown && chart.team >= 0) {
-    parts.push(t('playerChart.team', { team: String(chart.team + 1) }))
-  } else if (chart && !chart.factionKnown) {
-    parts.push(t('playerChart.fallback'))
-  }
   if (chart && chart.durationSeconds > 0) {
-    parts.push(t('playerChart.duration', { duration: formatTime(chart.durationSeconds) }))
+    return t('playerChart.duration', { duration: formatTime(chart.durationSeconds) })
   }
-  return parts.join(' · ')
+  return ''
 })
 
 function x(tSeconds: number): number {

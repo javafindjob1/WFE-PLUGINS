@@ -216,8 +216,6 @@ internal sealed class PlayerChart
     public long RequestId { get; set; }
     public string SessionId { get; set; } = "";
     public int OwnerSlot { get; set; } = -1;
-    public bool FactionKnown { get; set; }
-    public int Team { get; set; } = -1;
     public double DurationSeconds { get; set; }
     public double BucketSeconds { get; set; } = 1;
     public long EventRevision { get; set; }

@@ -679,51 +679,16 @@ internal static class SnapshotReader
             row => result.EventRevision = row.GetInt64(0),
             out _);
 
-        // game_players is written by newer ddh builds; older databases lack it.
-        bool hasPlayersTable = false;
-        conn.Query(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='game_players';",
-            Array.Empty<object?>(),
-            row => hasPlayersTable = row.GetInt32(0) > 0,
-            out _);
-        var playerMeta = new Dictionary<int, (int Team, int Color)>();
-        if (hasPlayersTable)
+        // Read the player roster directly from this session's damage details:
+        // every playable slot (0..11) seen as a damage source or victim, plus
+        // the double-clicked slot. Neutral slots (>=12) chart only themselves.
+        var chartSlots = new SortedSet<int>();
+        if (ownerSlot >= 12)
         {
-            conn.Query(
-                "SELECT slot,team,color FROM game_players WHERE session_id=?1 ORDER BY slot;",
-                new object?[] { sessionId },
-                row =>
-                {
-                    int slot = row.GetInt32(0);
-                    if (slot >= 0 && slot < 12)
-                        playerMeta[slot] = (row.GetInt32(1), row.GetInt32(2));
-                },
-                out _);
-        }
-
-        var factionSlots = new SortedSet<int>();
-        int team = -1;
-        bool factionKnown = false;
-        if (ownerSlot >= 0 && ownerSlot < 12 &&
-            playerMeta.TryGetValue(ownerSlot, out (int Team, int Color) clicked) &&
-            clicked.Team >= 0)
-        {
-            team = clicked.Team;
-            factionKnown = true;
-            foreach (KeyValuePair<int, (int Team, int Color)> item in playerMeta)
-            {
-                if (item.Value.Team == team) factionSlots.Add(item.Key);
-            }
-        }
-        else if (ownerSlot >= 12)
-        {
-            // Neutral slots are not in game_players; show that single slot.
-            factionSlots.Add(ownerSlot);
+            chartSlots.Add(ownerSlot);
         }
         else
         {
-            // Old sessions without game_players: treat every playable player
-            // that appears in this session as one fallback faction.
             conn.Query(
                 "SELECT DISTINCT owner_slot FROM (" +
                 "SELECT source_owner AS owner_slot FROM game_events WHERE session_id=?1 " +
@@ -732,22 +697,19 @@ internal static class SnapshotReader
                 row =>
                 {
                     int slot = row.GetInt32(0);
-                    if (slot >= 0 && slot < 12) factionSlots.Add(slot);
+                    if (slot >= 0 && slot < 12) chartSlots.Add(slot);
                 },
                 out _);
-            foreach (int slot in playerMeta.Keys) factionSlots.Add(slot);
-            if (ownerSlot >= 0 && ownerSlot < 12) factionSlots.Add(ownerSlot);
+            if (ownerSlot >= 0 && ownerSlot < 12) chartSlots.Add(ownerSlot);
         }
-        result.FactionKnown = factionKnown;
-        result.Team = team;
 
-        if (factionSlots.Count == 0)
+        if (chartSlots.Count == 0)
         {
             result.Error = "没有可统计的玩家";
             return result;
         }
 
-        List<int> slots = factionSlots.ToList();
+        List<int> slots = chartSlots.ToList();
         var eventArgs = new List<object?> { sessionId };
         string slotPlaceholders;
         {
@@ -842,10 +804,7 @@ internal static class SnapshotReader
             var player = new PlayerChartPlayer
             {
                 Slot = slot,
-                Color = playerMeta.TryGetValue(slot, out (int Team, int Color) meta) &&
-                        meta.Color >= 0 && meta.Color < 12
-                    ? meta.Color
-                    : slot % 12,
+                Color = slot % 12,
             };
             double[] buckets = sums[slot];
             double cumulative = 0;

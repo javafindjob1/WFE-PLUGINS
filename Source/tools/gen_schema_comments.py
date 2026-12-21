@@ -88,12 +88,6 @@ COMMENTS = {
         ("locust", "INTEGER", "蝗虫标志（1 是 / 0 否）"),
         ("attack_speed", "REAL", "攻击速度"),
     ],
-    "game_players": [
-        ("session_id", "TEXT PK", "对局会话 ID"),
-        ("slot", "INTEGER PK", "玩家槽位（0~11）"),
-        ("team", "INTEGER", "队伍/阵营编号（GetPlayerTeam；-1 未知）"),
-        ("color", "INTEGER", "玩家颜色槽位（0~11；-1 未知）"),
-    ],
     "app_settings": [
         ("key", "TEXT PK", "配置键"),
         ("value", "TEXT", "配置值（文本）"),
