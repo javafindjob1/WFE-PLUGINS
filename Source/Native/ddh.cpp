@@ -318,6 +318,9 @@ static HANDLE         g_hookInstallThread = NULL;
 static void LogLine(const char* fmt, ...);
 /* 首条伤害预创建阵亡总结帧时再挂 Win32 文件钩子，避开读图高峰期。 */
 static void DdhInstallVirtualWin32Hooks(void);
+/* 经 Storm SFile 读取游戏/地图内文件（阵亡总结肖像模型 CAMS 相机动画解析用）。 */
+static int DdhReadGameFile(const char* path, unsigned char** outData, unsigned* outSize);
+static void DdhWarmStormFileLookup(void);
 
 /* 统一的“调试开关”读取：优先 app_settings（key），其次环境变量，最后兼容旧的 %TEMP% 文件。
    带 8 项缓存，避免每帧重复开库。 */
@@ -4980,6 +4983,8 @@ static DWORD WINAPI DdhHotkeyThreadProc(LPVOID)
 
     LogLine("热键：线程已启动 tid=%lu（动作改由游戏窗口处理：支持单键、聊天时不触发）",
             (unsigned long)g_ddhHkThreadId);
+    /* 提前预热 Storm SFile::Open 的首次全局初始化，避免死亡总结读肖像模型时卡主线程。 */
+    DdhWarmStormFileLookup();
 
     /* v12：先把游戏窗口挂上，之后每个热键都能立刻在游戏线程执行（毫秒级，不等伤害事件�?*/
     if (!DdhEnsureGameWnd())
@@ -5777,6 +5782,13 @@ static LRESULT CALLBACK DdhGameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         {
             LogLine("阵亡总结：定时器异常 code=%08X（已吞掉）", (unsigned)GetExceptionCode());
         }
+        return 0;
+    }
+
+    if (msg == WM_TIMER && wp == DDH_SUMMARY_MODEL_TIMER)
+    {
+        __try { DdhSummaryModelTick(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
         return 0;
     }
 
@@ -7148,6 +7160,72 @@ static fn_sfile_load     g_ddhSfLoad = NULL;
 static fn_sfile_unload   g_ddhSfUnload = NULL;
 static fn_sfile_exists   g_ddhSfExists = NULL;
 static fn_sfile_actual   g_ddhSfActual = NULL;
+static CRITICAL_SECTION  g_ddhSfReadCs;
+static int               g_ddhSfReadCsReady = 0;
+
+/* 读取游戏/地图档案系统中的整个文件到调用方缓冲区（malloc，调用方 free）。
+   使用已挂钩的 SFile::Open/GetFileSize/Read/Close（__stdcall），不走 LoadFile，
+   不把 Storm 分配的缓冲交给 free。仅允许读取合理大小的模型文件。 */
+static int DdhReadGameFile(const char* path, unsigned char** outData, unsigned* outSize)
+{
+    if (outData) *outData = NULL;
+    if (outSize) *outSize = 0;
+    if (!path || !path[0] || !outData || !outSize) return 0;
+    if (!g_ddhSfOpen || !g_ddhSfGetSize || !g_ddhSfRead || !g_ddhSfClose) return 0;
+    const int locked = g_ddhSfReadCsReady != 0;
+    if (locked) EnterCriticalSection(&g_ddhSfReadCs);
+    void* handle = NULL;
+    unsigned openOk = 0;
+    const DWORD t0 = GetTickCount();
+    __try { openOk = g_ddhSfOpen(path, &handle); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { openOk = 0; handle = NULL; }
+    const DWORD t1 = GetTickCount();
+    unsigned size = 0;
+    unsigned char* buf = NULL;
+    unsigned got = 0;
+    if (openOk && handle)
+    {
+        __try { size = g_ddhSfGetSize(handle, NULL); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { size = 0; }
+        if (size >= 8u && size <= (8u << 20))
+        {
+            buf = (unsigned char*)malloc(size);
+            if (buf)
+            {
+                __try { g_ddhSfRead(handle, buf, size, &got, NULL, NULL); }
+                __except (EXCEPTION_EXECUTE_HANDLER) { got = 0; }
+                if (got != size) { free(buf); buf = NULL; }
+            }
+        }
+        __try { g_ddhSfClose(handle); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+    }
+    const DWORD t2 = GetTickCount();
+    if (locked) LeaveCriticalSection(&g_ddhSfReadCs);
+    static volatile LONG readLogged = 0;
+    if (InterlockedIncrement(&readLogged) <= 12 || (t2 - t0) >= 100)
+        LogLine("ReadGameFile: %s open=%u rest=%u bytes=%u ok=%d",
+                path, (unsigned)(t1 - t0), (unsigned)(t2 - t1), size, buf != NULL);
+    if (!buf) return 0;
+    *outData = buf;
+    *outSize = size;
+    return 1;
+}
+
+/* Storm.dll 的 C++ SFile::Open 首次调用会做一次全局初始化（实测 0.8~2 秒）；
+   在首次伤害事件拉起的后台热键线程里提前预热，避免死亡弹出阵亡总结时卡住游戏线程。 */
+static void DdhWarmStormFileLookup(void)
+{
+    if (!g_ddhSfOpen || !g_ddhSfRead) return;
+    static volatile LONG warmed = 0;
+    if (InterlockedCompareExchange(&warmed, 1, 0) != 0) return;
+    unsigned char* buf = NULL;
+    unsigned size = 0;
+    const DWORD t0 = GetTickCount();
+    const int ok = DdhReadGameFile("units\\human\\Footman\\Footman_portrait.mdx", &buf, &size);
+    if (buf) free(buf);
+    LogLine("StormWarm: ok=%d bytes=%u ms=%u", ok, size, (unsigned)(GetTickCount() - t0));
+}
 
 static const char* DdhVFileBaseName(const char* path)
 {
@@ -7659,6 +7737,8 @@ static void DdhInstallVirtualUi(void)
     g_ddhSfActual   = (fn_sfile_actual)GetProcAddress(storm, "?GetActualFileName@SFile@@SGHPAV1@PADK@Z");
 
     InitializeCriticalSection(&g_ddhVFileCs);
+    InitializeCriticalSection(&g_ddhSfReadCs);
+    g_ddhSfReadCsReady = 1;
     g_ddhVFileReady = 1;
     LogLine("VirtualUi: exports open=%d read=%d size=%d seek=%d close=%d loadfile=%d load=%d unload=%d exists=%d actual=%d",
             g_ddhSfOpen != NULL, g_ddhSfRead != NULL, g_ddhSfGetSize != NULL,

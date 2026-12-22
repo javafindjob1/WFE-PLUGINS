@@ -9,6 +9,7 @@
 #define DDH_SUMMARY_CHART_BAR_MAX 104
 #define DDH_SUMMARY_CHART_TEXT_MAX 64
 #define DDH_SUMMARY_CHART_TIMER 0xDDF1u
+#define DDH_SUMMARY_MODEL_TIMER 0xDDF6u
 #define DDH_UI_LAYOUT_SUB 0xB4u
 
 typedef uint32_t (__fastcall *fn_ddh_summary_getgame_t)(uint32_t, uint32_t);
@@ -189,6 +190,7 @@ static uint32_t       g_ddhNatDzGetPortrait   = 0;
 static uint32_t       g_ddhNatDzModelColor    = 0;
 static uint32_t       g_ddhNatDzModelTex      = 0;
 static uint32_t       g_ddhNatDzModelWideScreen = 0;
+static uint32_t       g_ddhNatDzModelAnimByName = 0;
 static uint32_t       g_ddhNatDzSetVertexColor = 0;
 static uint32_t       g_ddhNatDzFrameGetW     = 0;
 static uint32_t       g_ddhNatDzFrameGetH     = 0;
@@ -257,6 +259,7 @@ static void DdhModel2Init(void)
     if (!g_ddhNatDzModelColor)     g_ddhNatDzModelColor = FindNativeFunc("DzFrameSetModelColor");
     if (!g_ddhNatDzModelTex)       g_ddhNatDzModelTex = FindNativeFunc("DzFrameSetModelTexture");
     if (!g_ddhNatDzModelWideScreen) g_ddhNatDzModelWideScreen = FindNativeFunc("DzFrameSetModelEnableWideScreen");
+    if (!g_ddhNatDzModelAnimByName) g_ddhNatDzModelAnimByName = FindNativeFunc("DzFrameSetModelAnimation");
     if (!g_ddhNatDzSetVertexColor) g_ddhNatDzSetVertexColor = FindNativeFunc("DzFrameSetVertexColor");
     if (!g_ddhNatDzFrameGetW)      g_ddhNatDzFrameGetW = FindNativeFunc("DzFrameGetWidth");
     if (!g_ddhNatDzFrameGetH)      g_ddhNatDzFrameGetH = FindNativeFunc("DzFrameGetHeight");
@@ -445,6 +448,312 @@ static void DdhModel2LogState(const char* tag, int frame)
             tag, frame, vt, base ? (base + 0x19D308u) : 0u, model, obj260);
 }
 
+/* ---- 阵亡总结 3D 肖像动画相机（与控制台原生肖像同款处理） ----
+   参考开源实现：open-realm R_SelectUISequence / R_GetModelCameraMatrix，
+   openwar3 portraitClips / applyCamera。
+   - 模型播放 Portrait 静止序列（名字以 Portrait 开头，后缀不含字母，排除 Portrait Talk）；
+   - 相机取模型自带 CAMS：眼位 = 静止位置 + KCTR 关键帧，目标 = 静止目标 + KTTR 关键帧，
+     关键帧按当前 Portrait 动画帧线性插值；再把眼位朝目标点收拢 DDH_PORTRAIT_ZOOM 倍；
+     KCRL 滚转一并解析（JAPI 无滚转设置接口，常见为 0）。
+   MDX 通过已挂钩的 Storm SFile 接口读取，不落盘；按模型路径缓存，换图时清空。 */
+#define DDH_PORTRAIT_CAM_CACHE 8
+#define DDH_PORTRAIT_CAM_MAX_KEYS 2048
+/* 肖像特写倍率（<1 眼位向目标点收拢）：与 openwar3 ModelViewerScene 的 PORTRAIT_ZOOM 一致。 */
+#define DDH_PORTRAIT_ZOOM 0.8f
+typedef struct { uint32_t frame; float v[3]; } DdhPortraitVecKey;
+typedef struct
+{
+    int used;
+    uint32_t mapCtx, mapGame;
+    char path[DDH_UNIT_ICON_CAP];
+    int hasCam;
+    float pos[3];
+    float tgt[3];
+    float nearClip;
+    int hasSeq;
+    uint32_t seqStart, seqEnd;
+    int kctrCount, kttrCount;
+    DdhPortraitVecKey* kctr;
+    DdhPortraitVecKey* kttr;
+    int kcrlCount;
+} DdhPortraitCamDef;
+static DdhPortraitCamDef g_ddhPortraitCams[DDH_PORTRAIT_CAM_CACHE];
+static int     g_ddhPortraitCamNext = 0;
+static uint32_t g_ddhPortraitCamCtx = 0xFFFFFFFFu;
+static uint32_t g_ddhPortraitCamGame = 0xFFFFFFFFu;
+static DWORD   g_ddhModel2AnimStartTick = 0;
+static int     g_ddhModel2AnimatedCam = 0;
+static int     g_ddhModel2CamTimerRunning = 0;
+static float   g_ddhModel2AnimNear = 0.0f;
+
+static uint32_t DdhCamRdU32(const unsigned char* d, size_t n, size_t off)
+{
+    if (!d || off + 4 > n) return 0;
+    uint32_t v;
+    memcpy(&v, d + off, 4);
+    return v;
+}
+
+static int DdhPortraitSeqIsIdleName(const char* name)
+{
+    if (!name || _strnicmp(name, "Portrait", 8) != 0) return 0;
+    const char* p = name + 8;
+    for (; *p; ++p)
+    {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) return 0;
+    }
+    return 1;
+}
+
+static void DdhPortraitCamResetDef(DdhPortraitCamDef* def)
+{
+    if (!def) return;
+    if (def->kctr) free(def->kctr);
+    if (def->kttr) free(def->kttr);
+    memset(def, 0, sizeof(*def));
+}
+
+static int DdhPortraitCamTrackEnd(const unsigned char* data, size_t end, size_t pos,
+                                  uint32_t count, uint32_t interp, int scalar, uint32_t* outKeySize)
+{
+    if (!outKeySize || count > DDH_PORTRAIT_CAM_MAX_KEYS) return 0;
+    const uint32_t cand[2] = { scalar ? 8u : 16u, scalar ? 16u : 40u };
+    for (int c = 0; c < 2; ++c)
+    {
+        const uint64_t next = (uint64_t)pos + (uint64_t)count * cand[c];
+        if (next > (uint64_t)end) continue;
+        const size_t n = (size_t)next;
+        if (n == end ||
+            (end - n >= 4 && (memcmp(data + n, "KCTR", 4) == 0 ||
+                              memcmp(data + n, "KTTR", 4) == 0 ||
+                              memcmp(data + n, "KCRL", 4) == 0)))
+        {
+            *outKeySize = cand[c];
+            return 1;
+        }
+    }
+    const uint32_t sz = (interp >= 2) ? cand[1] : cand[0];
+    if ((uint64_t)pos + (uint64_t)count * sz > (uint64_t)end) return 0;
+    *outKeySize = sz;
+    return 1;
+}
+
+static int DdhPortraitCamLoad(const char* path, DdhPortraitCamDef* def)
+{
+    if (!path || !path[0] || !def) return 0;
+    unsigned char* data = NULL;
+    unsigned size = 0;
+    const DWORD t0 = GetTickCount();
+    if (!DdhReadGameFile(path, &data, &size) || !data || size < 4)
+    {
+        if (data) free(data);
+        return 0;
+    }
+    const DWORD t1 = GetTickCount();
+    if (memcmp(data, "MDLX", 4) == 0)
+    {
+        size_t off = 4;
+        while (off + 8 <= (size_t)size)
+        {
+            const unsigned char* tag = data + off;
+            const uint32_t csize = DdhCamRdU32(data, size, off + 4);
+            const size_t body = off + 8;
+            if (body > (size_t)size || (size_t)csize > (size_t)size - body) break;
+            if (memcmp(tag, "SEQS", 4) == 0 && !def->hasSeq)
+            {
+                const uint32_t stride = 132u;
+                const uint32_t nseq = csize / stride;
+                for (uint32_t i = 0; i < nseq && i < 256; ++i)
+                {
+                    const unsigned char* s = data + body + (size_t)i * stride;
+                    char name[81] = { 0 };
+                    memcpy(name, s, 80);
+                    if (!DdhPortraitSeqIsIdleName(name)) continue;
+                    def->seqStart = DdhCamRdU32(data, size, body + (size_t)i * stride + 80);
+                    def->seqEnd = DdhCamRdU32(data, size, body + (size_t)i * stride + 84);
+                    def->hasSeq = 1;
+                    break;
+                }
+            }
+            else if (memcmp(tag, "CAMS", 4) == 0 && csize > 4 + 116 && !def->hasCam)
+            {
+                const size_t end = body + csize;
+                size_t q = body + 4;
+                if (q + 116 <= end)
+                {
+                    memcpy(def->pos, data + q + 80, 12);
+                    memcpy(def->tgt, data + q + 104, 12);
+                    memcpy(&def->nearClip, data + q + 100, 4);
+                    def->hasCam = 1;
+                    q += 116;
+                    while (q + 16 <= end)
+                    {
+                        const unsigned char* tp = data + q;
+                        const int isKctr = memcmp(tp, "KCTR", 4) == 0;
+                        const int isKttr = memcmp(tp, "KTTR", 4) == 0;
+                        const int isKcrl = memcmp(tp, "KCRL", 4) == 0;
+                        if (!isKctr && !isKttr && !isKcrl) break;
+                        const uint32_t count = DdhCamRdU32(data, size, q + 4);
+                        const uint32_t interp = DdhCamRdU32(data, size, q + 8);
+                        q += 16;
+                        uint32_t keySize = 0;
+                        if (!DdhPortraitCamTrackEnd(data, end, q, count, interp, isKcrl, &keySize)) break;
+                        if (isKcrl)
+                        {
+                            if (count > 0 && !def->kcrlCount) def->kcrlCount = (int)count;
+                        }
+                        else if (count > 0 && count <= DDH_PORTRAIT_CAM_MAX_KEYS)
+                        {
+                            DdhPortraitVecKey** dst = isKctr ? &def->kctr : &def->kttr;
+                            int* dstCount = isKctr ? &def->kctrCount : &def->kttrCount;
+                            if (!*dst && !*dstCount)
+                            {
+                                DdhPortraitVecKey* keys = (DdhPortraitVecKey*)malloc(
+                                    (size_t)count * sizeof(DdhPortraitVecKey));
+                                if (keys)
+                                {
+                                    for (uint32_t i = 0; i < count; ++i)
+                                    {
+                                        const unsigned char* k = data + q + (size_t)i * keySize;
+                                        keys[i].frame = DdhCamRdU32(data, size, q + (size_t)i * keySize);
+                                        memcpy(keys[i].v, k + 4, 12);
+                                    }
+                                    *dst = keys;
+                                    *dstCount = (int)count;
+                                }
+                            }
+                        }
+                        q += (size_t)count * keySize;
+                    }
+                }
+            }
+            off = body + csize;
+        }
+    }
+    free(data);
+    const DWORD t2 = GetTickCount();
+    static volatile LONG logged = 0;
+    if (InterlockedIncrement(&logged) <= 12)
+        LogLine("SummaryCam: %s cam=%d seq=%d kctr=%d kttr=%d kcrl=%d read=%ums parse=%ums",
+                path, def->hasCam, def->hasSeq, def->kctrCount, def->kttrCount, def->kcrlCount,
+                (unsigned)(t1 - t0), (unsigned)(t2 - t1));
+    return def->hasCam;
+}
+
+static void DdhPortraitCamSyncCacheMap(void)
+{
+    DdhUnitTypeAttrSyncMap();
+    if (g_ddhUnitTypeMapCtx != g_ddhPortraitCamCtx || g_ddhUnitTypeMapGame != g_ddhPortraitCamGame)
+    {
+        for (int i = 0; i < DDH_PORTRAIT_CAM_CACHE; ++i) DdhPortraitCamResetDef(&g_ddhPortraitCams[i]);
+        g_ddhPortraitCamNext = 0;
+        g_ddhPortraitCamCtx = g_ddhUnitTypeMapCtx;
+        g_ddhPortraitCamGame = g_ddhUnitTypeMapGame;
+    }
+}
+
+static DdhPortraitCamDef* DdhPortraitCamFind(const char* path)
+{
+    if (!path || !path[0]) return NULL;
+    DdhPortraitCamSyncCacheMap();
+    for (int i = 0; i < DDH_PORTRAIT_CAM_CACHE; ++i)
+        if (g_ddhPortraitCams[i].used && _stricmp(g_ddhPortraitCams[i].path, path) == 0)
+            return &g_ddhPortraitCams[i];
+    int slot = -1;
+    for (int i = 0; i < DDH_PORTRAIT_CAM_CACHE; ++i)
+        if (!g_ddhPortraitCams[i].used) { slot = i; break; }
+    if (slot < 0) slot = g_ddhPortraitCamNext++ % DDH_PORTRAIT_CAM_CACHE;
+    DdhPortraitCamDef* def = &g_ddhPortraitCams[slot];
+    DdhPortraitCamResetDef(def);
+    strncpy_s(def->path, sizeof(def->path), path, _TRUNCATE);
+    def->used = 1;
+    def->mapCtx = g_ddhPortraitCamCtx;
+    def->mapGame = g_ddhPortraitCamGame;
+    DdhPortraitCamLoad(path, def);
+    return def;
+}
+
+static void DdhPortraitCamSampleVec(const DdhPortraitVecKey* keys, int n, float frame, float out[3])
+{
+    out[0] = out[1] = out[2] = 0.0f;
+    if (!keys || n <= 0) return;
+    if (frame <= (float)keys[0].frame) { memcpy(out, keys[0].v, 12); return; }
+    if (frame >= (float)keys[n - 1].frame) { memcpy(out, keys[n - 1].v, 12); return; }
+    for (int i = 1; i < n; ++i)
+    {
+        if (frame > (float)keys[i].frame) continue;
+        const float f0 = (float)keys[i - 1].frame;
+        const float f1 = (float)keys[i].frame;
+        const float t = (f1 > f0) ? (frame - f0) / (f1 - f0) : 0.0f;
+        for (int k = 0; k < 3; ++k)
+            out[k] = keys[i - 1].v[k] + (keys[i].v[k] - keys[i - 1].v[k]) * t;
+        return;
+    }
+    memcpy(out, keys[n - 1].v, 12);
+}
+
+/* 按 Portrait 动画当前帧计算相机源点/目标点；没有相机轨道返回 0。 */
+static int DdhPortraitCamSample(const char* path, DWORD startTick, float outSrc[3], float outTgt[3], float* outNear)
+{
+    if (!outSrc || !outTgt) return 0;
+    DdhPortraitCamDef* def = DdhPortraitCamFind(path);
+    if (!def || !def->hasCam) return 0;
+    if (!def->hasSeq || (!def->kctr && !def->kttr)) return 0;
+    const uint32_t span = (def->seqEnd > def->seqStart) ? (def->seqEnd - def->seqStart) : 1u;
+    const uint32_t elapsed = (uint32_t)(GetTickCount() - startTick);
+    const float frame = (float)def->seqStart + (float)(elapsed % span);
+    float offS[3], offT[3];
+    DdhPortraitCamSampleVec(def->kctr, def->kctrCount, frame, offS);
+    DdhPortraitCamSampleVec(def->kttr, def->kttrCount, frame, offT);
+    float eye[3], tgt[3];
+    for (int k = 0; k < 3; ++k)
+    {
+        eye[k] = def->pos[k] + offS[k];
+        tgt[k] = def->tgt[k] + offT[k];
+    }
+    /* 与 openwar3 applyCamera 相同的肖像取景：眼位朝目标点收拢到 0.8 倍（更紧的特写），
+       目标点保持不变；原生控制台肖像的实际构图与这个倍率一致。 */
+    for (int k = 0; k < 3; ++k)
+    {
+        outSrc[k] = tgt[k] + (eye[k] - tgt[k]) * DDH_PORTRAIT_ZOOM;
+        outTgt[k] = tgt[k];
+    }
+    if (outNear)
+    {
+        const float nearClip = def->nearClip > 0.1f ? def->nearClip : 0.0f;
+        *outNear = nearClip * DDH_PORTRAIT_ZOOM;
+    }
+    return 1;
+}
+
+static void DdhSummaryModelTimerSync(int active)
+{
+    active = active ? 1 : 0;
+    if (active == g_ddhModel2CamTimerRunning) return;
+    if (!g_gameWnd) return;
+    if (active) SetTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER, 33u, NULL);
+    else KillTimer(g_gameWnd, DDH_SUMMARY_MODEL_TIMER);
+    g_ddhModel2CamTimerRunning = active;
+}
+
+static void DdhSummaryModelTick(void)
+{
+    if (!g_ddhModel2Ctrl || !g_ddhModel2Visible || !g_ddhModel2AnimatedCam) return;
+    if (!DdhModel2ReadCamAuto()) return;
+    float src[3] = { 0 }, tgt[3] = { 0 };
+    if (!DdhPortraitCamSample(g_ddhModel2ModelPath, g_ddhModel2AnimStartTick, src, tgt, NULL)) return;
+    __try
+    {
+        if (g_ddhNatDzModelCamSrc)
+            ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamSrc)(
+                (int)g_ddhModel2Ctrl, &src[0], &src[1], &src[2]);
+        if (g_ddhNatDzModelCamTgt)
+            ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamTgt)(
+                (int)g_ddhModel2Ctrl, &tgt[0], &tgt[1], &tgt[2]);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
+}
+
 static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float h)
 {
     if (!DdhModel2Active() || !killerCode) { DdhModel2Hide(); return 0; }
@@ -580,6 +889,7 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             return 0;
         }
         int ok = 0;
+        int animOk = 0;
         strncpy_s(g_ddhModel2ModelPath, sizeof(g_ddhModel2ModelPath), model, _TRUNCATE);
         DWORD exception = 0;
         __try
@@ -598,9 +908,29 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             }
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { exception = GetExceptionCode(); }
+        if (!ok)
+        {
+            if (InterlockedIncrement(&g_ddhModel2Created) <= 8)
+                LogLine("Summary3D: ctrl=0x%X code=0x%08X model=%s ok=0 exc=%08X", ctrl, killerCode, model, (unsigned)exception);
+            return 0;
+        }
+        /* 与控制台原生肖像一致：模型加载后播放 Portrait 静止动画。
+           引擎按前缀匹配 Portrait / Portrait - 1 / Portrait 1 等（不含 Portrait Talk）；
+           部分肖像模型（HeroPaladin_portrait.mdx）第 0 个序列是占位 Base，不切动画会空白/姿态错误。 */
+        if (g_ddhNatDzModelAnimByName)
+        {
+            __try
+            {
+                ((void (__cdecl*)(int, uint32_t))(uintptr_t)g_ddhNatDzModelAnimByName)(
+                    ctrl, DdhMakeJassString("Portrait"));
+                animOk = 1;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { animOk = 0; }
+        }
+        g_ddhModel2AnimStartTick = GetTickCount();
         if (InterlockedIncrement(&g_ddhModel2Created) <= 8)
-            LogLine("Summary3D: ctrl=0x%X code=0x%08X model=%s ok=%d exc=%08X", ctrl, killerCode, model, ok, (unsigned)exception);
-        if (!ok) return 0;
+            LogLine("Summary3D: ctrl=0x%X code=0x%08X model=%s ok=1 anim=%d exc=%08X",
+                    ctrl, killerCode, model, animOk, (unsigned)exception);
         g_ddhSummaryModel2Code = killerCode;
         g_ddhModel2NeedReshow = 1;   /* 相机应用后做一次隐/显，避免首帧空白 */
         g_ddhModel2Color = ownerColor;
@@ -666,22 +996,42 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                         hasCamCfg, camCfg[0], camCfg[1], camCfg[2], camCfg[3], camCfg[4], camCfg[5], camCfg[6],
                         DdhModel2ReadCamAuto(), g_ddhModel2ModelPath);
         }
+        g_ddhModel2AnimatedCam = 0;
         if (DdhModel2ReadCamAuto())
         {
-            const int gotCam = (g_ddhModel2ModelPath[0] &&
-                                DdhReadModelCameraFromMemory(ctrl, g_ddhModel2ModelPath));
+            /* 优先用模型 MDX 的 CAMS 相机动画（Portrait 序列当前帧）：与开源实现/控制台
+               原生肖像相同的取景处理；无轨道时退回内存静态相机。 */
+            float animSrc[3] = { 0 }, animTgt[3] = { 0 }, animNear = 0.0f;
+            if (g_ddhModel2ModelPath[0] &&
+                DdhPortraitCamSample(g_ddhModel2ModelPath, g_ddhModel2AnimStartTick, animSrc, animTgt, &animNear))
             {
-                static int camLogged = 0;
-                if (InterlockedIncrement((volatile LONG*)&camLogged) <= 10)
-                    LogLine("CamAuto[dump]: got=%d gsrc=%.2f,%.2f,%.2f gtgt=%.2f,%.2f,%.2f", gotCam,
-                            g_ddhModelCamSrc[0], g_ddhModelCamSrc[1], g_ddhModelCamSrc[2],
-                            g_ddhModelCamTgt[0], g_ddhModelCamTgt[1], g_ddhModelCamTgt[2]);
-            }
-            if (gotCam)
-            {
-                csx = g_ddhModelCamSrc[0]; csy = g_ddhModelCamSrc[1]; csz = g_ddhModelCamSrc[2];
-                ctx2 = g_ddhModelCamTgt[0]; cty2 = g_ddhModelCamTgt[1]; ctz2 = g_ddhModelCamTgt[2];
+                csx = animSrc[0]; csy = animSrc[1]; csz = animSrc[2];
+                ctx2 = animTgt[0]; cty2 = animTgt[1]; ctz2 = animTgt[2];
                 msz = 1.0f;
+                g_ddhModel2AnimatedCam = 1;
+                g_ddhModel2AnimNear = animNear;
+                static int animCamLogged = 0;
+                if (InterlockedIncrement((volatile LONG*)&animCamLogged) <= 10)
+                    LogLine("CamAnim[dump]: gsrc=%.2f,%.2f,%.2f gtgt=%.2f,%.2f,%.2f",
+                            csx, csy, csz, ctx2, cty2, ctz2);
+            }
+            else
+            {
+                const int gotCam = (g_ddhModel2ModelPath[0] &&
+                                    DdhReadModelCameraFromMemory(ctrl, g_ddhModel2ModelPath));
+                {
+                    static int camLogged = 0;
+                    if (InterlockedIncrement((volatile LONG*)&camLogged) <= 10)
+                        LogLine("CamAuto[dump]: got=%d gsrc=%.2f,%.2f,%.2f gtgt=%.2f,%.2f,%.2f", gotCam,
+                                g_ddhModelCamSrc[0], g_ddhModelCamSrc[1], g_ddhModelCamSrc[2],
+                                g_ddhModelCamTgt[0], g_ddhModelCamTgt[1], g_ddhModelCamTgt[2]);
+                }
+                if (gotCam)
+                {
+                    csx = g_ddhModelCamSrc[0]; csy = g_ddhModelCamSrc[1]; csz = g_ddhModelCamSrc[2];
+                    ctx2 = g_ddhModelCamTgt[0]; cty2 = g_ddhModelCamTgt[1]; ctz2 = g_ddhModelCamTgt[2];
+                    msz = 1.0f;
+                }
             }
         }
         __try
@@ -706,6 +1056,20 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                 ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamTgt)(ctrl, &ctx2, &cty2, &ctz2);
             if (g_ddhNatDzModelSize)
                 ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &msz);
+            /* 0.8 倍拉近后按模型 CAMS 的 near 同步近裁剪面，避免近处肖像模型被默认 near 裁掉。 */
+            if (g_ddhModel2AnimatedCam && g_ddhModel2AnimNear > 0.01f && g_ddhModel2AnimNear < 500.0f)
+            {
+                const uint32_t camObj = *(const uint32_t*)(uintptr_t)(ctrl + 0x140);
+                if (camObj > 0x10000u && camObj < 0x7FFF0000u)
+                {
+                    float nearClip = g_ddhModel2AnimNear;
+                    if (nearClip < 0.5f) nearClip = 0.5f;
+                    memcpy((void*)(uintptr_t)(camObj + 0xCC), &nearClip, 4);
+                    static volatile LONG nearLogged = 0;
+                    if (InterlockedIncrement(&nearLogged) <= 6)
+                        LogLine("CamNear: obj=0x%X near=%.2f", camObj, (double)nearClip);
+                }
+            }
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
         g_ddhModel2ParamsCode = killerCode;
@@ -2172,6 +2536,7 @@ static void DdhSummaryModelSync(void)
     {
         g_ddhModel2Visible = 0;
         DdhModel2Hide();
+        DdhSummaryModelTimerSync(0);
         return;
     }
     const int collapsed = g_ddhSummaryCollapsed != 0;
@@ -2187,6 +2552,7 @@ static void DdhSummaryModelSync(void)
     }
     const DWORD timingUpdate = GetTickCount();
     if (!g_ddhModel2Visible) DdhModel2Hide();
+    DdhSummaryModelTimerSync(g_ddhModel2Visible && g_ddhModel2AnimatedCam);
     const DWORD timingHide = GetTickCount();
     if (timingHide - timingStart >= 3)
         LogLine("SummaryModelTiming: update=%u hide=%u total=%u ms collapsed=%d visible=%d",
@@ -2238,6 +2604,8 @@ static void DdhSummaryPrewarm(void)
 static void DdhSummaryDestroyModelFrames(void)
 {
     g_ddhModel2Visible = 0;
+    DdhSummaryModelTimerSync(0);
+    g_ddhModel2AnimatedCam = 0;
     if (g_ddhNatDzDestroyFrame)
     {
         __try
@@ -2394,6 +2762,7 @@ static bool DdhSummaryChartToggleVisible(void)
 static void DdhSummaryChartHide(void)
 {
     g_ddhModel2Visible = 0;
+    DdhSummaryModelTimerSync(0);
     /* 真正销毁模型帧：泄漏的帧会留在引擎 UI 树里，父节点被销毁后变成悬空指针，
        引擎下一帧遍历 UI 就会跳到已释放内存（dump 里 EIP 落在堆地址）。 */
     if (g_ddhModelPanel || g_ddhModel2Ctrl)
