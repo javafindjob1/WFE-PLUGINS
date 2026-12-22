@@ -1518,9 +1518,11 @@ static void DdhUnitTypeIconStore(uint32_t code, const char* path)
             slot = &g_ddhUnitTypeAttrs[g_ddhUnitTypeAttrCount++];
         else
             slot = &g_ddhUnitTypeAttrs[g_ddhUnitTypeAttrNext++ % DDH_UNIT_TYPE_ATTR_MAX];
+        memset(slot, 0, sizeof(*slot));
     }
 
-    memset(slot, 0, sizeof(*slot));
+    /* 只有新建/复用槽位才清零；已有槽位保留已缓存的 modelPath，
+       否则“首次伤害即致命”时击杀者模型路径会被图标写入清空，总结回退 2D 图标（P222）。 */
     slot->code = code;
     strncpy_s(slot->iconPath, sizeof(slot->iconPath), path, _TRUNCATE);
 
