@@ -727,6 +727,50 @@ static int DdhPortraitCamQuery(const char* path, DWORD startTick,
     return 1;
 }
 
+static uint32_t g_ddhModel2TeamColorSlot = 0xFFFFFFFFu;
+static uint32_t g_ddhModel2TeamColorLastMap = 0xFFFFFFFFu;
+
+/* 模型帧队伍色：与引擎给单位/控制台肖像上色走同一入口。
+   0x6f324c90(slot) 取玩家的基础颜色索引（槽位%颜色数或自定义色）；
+   0x6f339390(sprite, slot, baseIdx) 内部经 MapColorIndex(0x6f31f0d0) 按
+   当前“联盟颜色模式”把玩家槽位映射为实际显示颜色并写入 CSprite 队伍色槽。
+   每 500ms 的总结定时器再调用一次，Alt+A 切换模式后肖像颜色随之更新。 */
+static void DdhModel2ApplyTeamColor(uint32_t ctrl, uint32_t slot)
+{
+    if (!ctrl || !g_modBase) return;
+    if (slot >= 24u) slot = 0;
+    uint32_t holder = 0, sprite = 0;
+    __try
+    {
+        holder = *(const uint32_t*)(uintptr_t)(ctrl + 0x178);
+        if (holder > 0x10000u && holder < 0x7FFF0000u)
+            sprite = *(const uint32_t*)(uintptr_t)holder;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { sprite = 0; }
+    if (!sprite) return;
+    uint32_t baseIdx = slot;
+    __try
+    {
+        baseIdx = ((uint32_t (__fastcall*)(uint32_t))(uintptr_t)(g_modBase + 0x324C90u))(slot);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { baseIdx = slot; }
+    uint32_t mapped = baseIdx;
+    __try
+    {
+        mapped = ((uint32_t (__fastcall*)(uint32_t, uint32_t))(uintptr_t)(g_modBase + 0x31F0D0u))(slot, baseIdx);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { mapped = baseIdx; }
+    if (slot == g_ddhModel2TeamColorSlot && mapped == g_ddhModel2TeamColorLastMap) return;
+    __try
+    {
+        ((void (__fastcall*)(void*, uint32_t, uint32_t))(uintptr_t)(g_modBase + 0x339390u))(
+            (void*)(uintptr_t)sprite, slot, baseIdx);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    g_ddhModel2TeamColorSlot = slot;
+    g_ddhModel2TeamColorLastMap = mapped;
+}
+
 static void DdhSummaryModelTimerSync(int active)
 {
     active = active ? 1 : 0;
@@ -893,6 +937,8 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         int animOk = 0;
         strncpy_s(g_ddhModel2ModelPath, sizeof(g_ddhModel2ModelPath), model, _TRUNCATE);
         DWORD exception = 0;
+        g_ddhModel2TeamColorSlot = 0xFFFFFFFFu;
+        g_ddhModel2TeamColorLastMap = 0xFFFFFFFFu;
         __try
         {
             const uint32_t sModel = DdhMakeJassString(model);
@@ -1126,6 +1172,9 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
             __except (EXCEPTION_EXECUTE_HANDLER) { }
             g_ddhModel2NeedReshow = 0;
         }
+
+    /* 队伍色按当前联盟颜色模式应用/刷新（新模型或模式切换后生效）。 */
+    DdhModel2ApplyTeamColor(g_ddhModel2Ctrl, ownerColor);
 
     DdhSetPhase(6);   /* 阵亡总结渲染完成 */
     return 1;
@@ -2623,6 +2672,8 @@ static void DdhSummaryDestroyModelFrames(void)
     g_ddhModel2Visible = 0;
     DdhSummaryModelTimerSync(0);
     g_ddhModel2AnimatedCam = 0;
+    g_ddhModel2TeamColorSlot = 0xFFFFFFFFu;
+    g_ddhModel2TeamColorLastMap = 0xFFFFFFFFu;
     if (g_ddhNatDzDestroyFrame)
     {
         __try
@@ -2815,6 +2866,8 @@ static void DdhSummaryChartTick(void)
         DdhSummaryChartHide();
         return;
     }
+    if (g_ddhModel2Visible && g_ddhModel2Ctrl && g_ddhModel2TeamColorSlot != 0xFFFFFFFFu)
+        DdhModel2ApplyTeamColor(g_ddhModel2Ctrl, g_ddhModel2TeamColorSlot);
     const LONG hideAt = InterlockedCompareExchange(&g_ddhSummaryHideAt, 0, 0);
     if (hideAt && (LONG)GetTickCount() >= hideAt)
         DdhSummaryChartHide();
