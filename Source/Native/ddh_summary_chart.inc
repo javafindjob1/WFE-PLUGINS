@@ -453,13 +453,11 @@ static void DdhModel2LogState(const char* tag, int frame)
    openwar3 portraitClips / applyCamera。
    - 模型播放 Portrait 静止序列（名字以 Portrait 开头，后缀不含字母，排除 Portrait Talk）；
    - 相机取模型自带 CAMS：眼位 = 静止位置 + KCTR 关键帧，目标 = 静止目标 + KTTR 关键帧，
-     关键帧按当前 Portrait 动画帧线性插值；再把眼位朝目标点收拢 DDH_PORTRAIT_ZOOM 倍；
-     KCRL 滚转一并解析（JAPI 无滚转设置接口，常见为 0）。
+     关键帧按当前 Portrait 动画帧线性插值；同时把模型 CAMS 的 fov/far/near 写入模型帧相机
+     （与控制台原生肖像相同的镜头参数）；KCRL 滚转一并解析（JAPI 无滚转设置接口，常见为 0）。
    MDX 通过已挂钩的 Storm SFile 接口读取，不落盘；按模型路径缓存，换图时清空。 */
 #define DDH_PORTRAIT_CAM_CACHE 8
 #define DDH_PORTRAIT_CAM_MAX_KEYS 2048
-/* 肖像特写倍率（<1 眼位向目标点收拢）：与 openwar3 ModelViewerScene 的 PORTRAIT_ZOOM 一致。 */
-#define DDH_PORTRAIT_ZOOM 0.8f
 typedef struct { uint32_t frame; float v[3]; } DdhPortraitVecKey;
 typedef struct
 {
@@ -469,6 +467,8 @@ typedef struct
     int hasCam;
     float pos[3];
     float tgt[3];
+    float fov;       /* MDX CAMS fieldOfView（弧度） */
+    float farClip;
     float nearClip;
     int hasSeq;
     uint32_t seqStart, seqEnd;
@@ -484,7 +484,8 @@ static uint32_t g_ddhPortraitCamGame = 0xFFFFFFFFu;
 static DWORD   g_ddhModel2AnimStartTick = 0;
 static int     g_ddhModel2AnimatedCam = 0;
 static int     g_ddhModel2CamTimerRunning = 0;
-static float   g_ddhModel2AnimNear = 0.0f;
+static float   g_ddhModel2AnimFov = 0.0f, g_ddhModel2AnimFar = 0.0f, g_ddhModel2AnimNear = 0.0f;
+static int     g_ddhModel2CameraFromFile = 0;
 
 static uint32_t DdhCamRdU32(const unsigned char* d, size_t n, size_t off)
 {
@@ -575,7 +576,7 @@ static int DdhPortraitCamLoad(const char* path, DdhPortraitCamDef* def)
                     break;
                 }
             }
-            else if (memcmp(tag, "CAMS", 4) == 0 && csize > 4 + 116 && !def->hasCam)
+            else if (memcmp(tag, "CAMS", 4) == 0 && csize >= 4 + 116 && !def->hasCam)
             {
                 const size_t end = body + csize;
                 size_t q = body + 4;
@@ -583,6 +584,8 @@ static int DdhPortraitCamLoad(const char* path, DdhPortraitCamDef* def)
                 {
                     memcpy(def->pos, data + q + 80, 12);
                     memcpy(def->tgt, data + q + 104, 12);
+                    memcpy(&def->fov, data + q + 92, 4);
+                    memcpy(&def->farClip, data + q + 96, 4);
                     memcpy(&def->nearClip, data + q + 100, 4);
                     def->hasCam = 1;
                     q += 116;
@@ -692,37 +695,35 @@ static void DdhPortraitCamSampleVec(const DdhPortraitVecKey* keys, int n, float 
     memcpy(out, keys[n - 1].v, 12);
 }
 
-/* 按 Portrait 动画当前帧计算相机源点/目标点；没有相机轨道返回 0。 */
-static int DdhPortraitCamSample(const char* path, DWORD startTick, float outSrc[3], float outTgt[3], float* outNear)
+/* 按 Portrait 动画当前帧计算相机源点/目标点/镜头参数。
+   模型有 CAMS 即返回 1（无相机动画轨道时返回静止相机，animated=0）。
+   fov 为 MDX CAMS 的 fieldOfView（弧度），near/far 为 CAMS 裁剪面。 */
+static int DdhPortraitCamQuery(const char* path, DWORD startTick,
+                               float outSrc[3], float outTgt[3],
+                               float* outFov, float* outFar, float* outNear, int* outAnimated)
 {
     if (!outSrc || !outTgt) return 0;
     DdhPortraitCamDef* def = DdhPortraitCamFind(path);
     if (!def || !def->hasCam) return 0;
-    if (!def->hasSeq || (!def->kctr && !def->kttr)) return 0;
-    const uint32_t span = (def->seqEnd > def->seqStart) ? (def->seqEnd - def->seqStart) : 1u;
-    const uint32_t elapsed = (uint32_t)(GetTickCount() - startTick);
-    const float frame = (float)def->seqStart + (float)(elapsed % span);
-    float offS[3], offT[3];
-    DdhPortraitCamSampleVec(def->kctr, def->kctrCount, frame, offS);
-    DdhPortraitCamSampleVec(def->kttr, def->kttrCount, frame, offT);
-    float eye[3], tgt[3];
+    const int animated = def->hasSeq && (def->kctr || def->kttr);
+    float offS[3] = { 0, 0, 0 }, offT[3] = { 0, 0, 0 };
+    if (animated)
+    {
+        const uint32_t span = (def->seqEnd > def->seqStart) ? (def->seqEnd - def->seqStart) : 1u;
+        const uint32_t elapsed = (uint32_t)(GetTickCount() - startTick);
+        const float frame = (float)def->seqStart + (float)(elapsed % span);
+        DdhPortraitCamSampleVec(def->kctr, def->kctrCount, frame, offS);
+        DdhPortraitCamSampleVec(def->kttr, def->kttrCount, frame, offT);
+    }
     for (int k = 0; k < 3; ++k)
     {
-        eye[k] = def->pos[k] + offS[k];
-        tgt[k] = def->tgt[k] + offT[k];
+        outSrc[k] = def->pos[k] + offS[k];
+        outTgt[k] = def->tgt[k] + offT[k];
     }
-    /* 与 openwar3 applyCamera 相同的肖像取景：眼位朝目标点收拢到 0.8 倍（更紧的特写），
-       目标点保持不变；原生控制台肖像的实际构图与这个倍率一致。 */
-    for (int k = 0; k < 3; ++k)
-    {
-        outSrc[k] = tgt[k] + (eye[k] - tgt[k]) * DDH_PORTRAIT_ZOOM;
-        outTgt[k] = tgt[k];
-    }
-    if (outNear)
-    {
-        const float nearClip = def->nearClip > 0.1f ? def->nearClip : 0.0f;
-        *outNear = nearClip * DDH_PORTRAIT_ZOOM;
-    }
+    if (outFov) *outFov = def->fov;
+    if (outFar) *outFar = def->farClip;
+    if (outNear) *outNear = def->nearClip;
+    if (outAnimated) *outAnimated = animated;
     return 1;
 }
 
@@ -741,7 +742,7 @@ static void DdhSummaryModelTick(void)
     if (!g_ddhModel2Ctrl || !g_ddhModel2Visible || !g_ddhModel2AnimatedCam) return;
     if (!DdhModel2ReadCamAuto()) return;
     float src[3] = { 0 }, tgt[3] = { 0 };
-    if (!DdhPortraitCamSample(g_ddhModel2ModelPath, g_ddhModel2AnimStartTick, src, tgt, NULL)) return;
+    if (!DdhPortraitCamQuery(g_ddhModel2ModelPath, g_ddhModel2AnimStartTick, src, tgt, NULL, NULL, NULL, NULL)) return;
     __try
     {
         if (g_ddhNatDzModelCamSrc)
@@ -997,23 +998,31 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                         DdhModel2ReadCamAuto(), g_ddhModel2ModelPath);
         }
         g_ddhModel2AnimatedCam = 0;
+        g_ddhModel2CameraFromFile = 0;
         if (DdhModel2ReadCamAuto())
         {
             /* 优先用模型 MDX 的 CAMS 相机动画（Portrait 序列当前帧）：与开源实现/控制台
                原生肖像相同的取景处理；无轨道时退回内存静态相机。 */
-            float animSrc[3] = { 0 }, animTgt[3] = { 0 }, animNear = 0.0f;
+            float animSrc[3] = { 0 }, animTgt[3] = { 0 };
+            float animFov = 0.0f, animFar = 0.0f, animNear = 0.0f;
+            int animAnimated = 0;
             if (g_ddhModel2ModelPath[0] &&
-                DdhPortraitCamSample(g_ddhModel2ModelPath, g_ddhModel2AnimStartTick, animSrc, animTgt, &animNear))
+                DdhPortraitCamQuery(g_ddhModel2ModelPath, g_ddhModel2AnimStartTick, animSrc, animTgt,
+                                    &animFov, &animFar, &animNear, &animAnimated))
             {
                 csx = animSrc[0]; csy = animSrc[1]; csz = animSrc[2];
                 ctx2 = animTgt[0]; cty2 = animTgt[1]; ctz2 = animTgt[2];
                 msz = 1.0f;
-                g_ddhModel2AnimatedCam = 1;
+                g_ddhModel2AnimatedCam = animAnimated;
+                g_ddhModel2CameraFromFile = 1;
+                g_ddhModel2AnimFov = animFov;
+                g_ddhModel2AnimFar = animFar;
                 g_ddhModel2AnimNear = animNear;
                 static int animCamLogged = 0;
                 if (InterlockedIncrement((volatile LONG*)&animCamLogged) <= 10)
-                    LogLine("CamAnim[dump]: gsrc=%.2f,%.2f,%.2f gtgt=%.2f,%.2f,%.2f",
-                            csx, csy, csz, ctx2, cty2, ctz2);
+                    LogLine("CamAnim[dump]: gsrc=%.2f,%.2f,%.2f gtgt=%.2f,%.2f,%.2f fov=%.4f far=%.0f near=%.1f anim=%d",
+                            csx, csy, csz, ctx2, cty2, ctz2,
+                            (double)animFov, (double)animFar, (double)animNear, animAnimated);
             }
             else
             {
@@ -1056,18 +1065,23 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                 ((void (__cdecl*)(int, const float*, const float*, const float*))(uintptr_t)g_ddhNatDzModelCamTgt)(ctrl, &ctx2, &cty2, &ctz2);
             if (g_ddhNatDzModelSize)
                 ((void (__cdecl*)(int, const float*))(uintptr_t)g_ddhNatDzModelSize)(ctrl, &msz);
-            /* 0.8 倍拉近后按模型 CAMS 的 near 同步近裁剪面，避免近处肖像模型被默认 near 裁掉。 */
-            if (g_ddhModel2AnimatedCam && g_ddhModel2AnimNear > 0.01f && g_ddhModel2AnimNear < 500.0f)
+            /* 模型 CAMS 的 fov/near/far 写入模型帧相机对象（CCamera）：
+               +0x114 = fieldOfView（弧度，默认 1.5708=90° 会让肖像偏小）、
+               +0xAC = farClip、+0xCC = nearClip。控制台肖像正是用模型这套镜头参数取景。 */
+            if (g_ddhModel2CameraFromFile && g_ddhModel2AnimFov > 0.01f && g_ddhModel2AnimFov < 3.2f)
             {
                 const uint32_t camObj = *(const uint32_t*)(uintptr_t)(ctrl + 0x140);
                 if (camObj > 0x10000u && camObj < 0x7FFF0000u)
                 {
-                    float nearClip = g_ddhModel2AnimNear;
-                    if (nearClip < 0.5f) nearClip = 0.5f;
+                    memcpy((void*)(uintptr_t)(camObj + 0x114), &g_ddhModel2AnimFov, 4);
+                    if (g_ddhModel2AnimFar > g_ddhModel2AnimNear + 1.0f)
+                        memcpy((void*)(uintptr_t)(camObj + 0xAC), &g_ddhModel2AnimFar, 4);
+                    const float nearClip = g_ddhModel2AnimNear > 0.01f ? g_ddhModel2AnimNear : 1.0f;
                     memcpy((void*)(uintptr_t)(camObj + 0xCC), &nearClip, 4);
-                    static volatile LONG nearLogged = 0;
-                    if (InterlockedIncrement(&nearLogged) <= 6)
-                        LogLine("CamNear: obj=0x%X near=%.2f", camObj, (double)nearClip);
+                    static volatile LONG lensLogged = 0;
+                    if (InterlockedIncrement(&lensLogged) <= 6)
+                        LogLine("CamLens: obj=0x%X fov=%.4frad far=%.1f near=%.1f",
+                                camObj, (double)g_ddhModel2AnimFov, (double)g_ddhModel2AnimFar, (double)nearClip);
                 }
             }
         }
