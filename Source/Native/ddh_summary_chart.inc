@@ -486,6 +486,7 @@ static int     g_ddhModel2AnimatedCam = 0;
 static int     g_ddhModel2CamTimerRunning = 0;
 static float   g_ddhModel2AnimFov = 0.0f, g_ddhModel2AnimFar = 0.0f, g_ddhModel2AnimNear = 0.0f;
 static int     g_ddhModel2CameraFromFile = 0;
+static int     g_ddhModel2CameraRetry = 0;
 
 static uint32_t DdhCamRdU32(const unsigned char* d, size_t n, size_t off)
 {
@@ -640,7 +641,7 @@ static int DdhPortraitCamLoad(const char* path, DdhPortraitCamDef* def)
         LogLine("SummaryCam: %s cam=%d seq=%d kctr=%d kttr=%d kcrl=%d read=%ums parse=%ums",
                 path, def->hasCam, def->hasSeq, def->kctrCount, def->kttrCount, def->kcrlCount,
                 (unsigned)(t1 - t0), (unsigned)(t2 - t1));
-    return def->hasCam;
+    return 1;
 }
 
 static void DdhPortraitCamSyncCacheMap(void)
@@ -672,7 +673,12 @@ static DdhPortraitCamDef* DdhPortraitCamFind(const char* path)
     def->used = 1;
     def->mapCtx = g_ddhPortraitCamCtx;
     def->mapGame = g_ddhPortraitCamGame;
-    DdhPortraitCamLoad(path, def);
+    if (!DdhPortraitCamLoad(path, def))
+    {
+        /* 文件读取失败（例如 Storm 预热仍在进行被延迟）：不缓存失败，后续重试。 */
+        DdhPortraitCamResetDef(def);
+        return NULL;
+    }
     return def;
 }
 
@@ -1048,6 +1054,7 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         }
         g_ddhModel2AnimatedCam = 0;
         g_ddhModel2CameraFromFile = 0;
+        g_ddhModel2CameraRetry = 0;
         if (DdhModel2ReadCamAuto())
         {
             /* 优先用模型 MDX 的 CAMS 相机动画（Portrait 序列当前帧）：与开源实现/控制台
@@ -1090,6 +1097,11 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
                     ctx2 = g_ddhModelCamTgt[0]; cty2 = g_ddhModelCamTgt[1]; ctz2 = g_ddhModelCamTgt[2];
                     msz = 1.0f;
                 }
+                /* 若 Storm 预热仍在进行（首次 SFile::Open 慢），本次先用内存相机回退，
+                   等预热完成后由 500ms 定时器补读模型文件并重新应用 CAMS 相机。 */
+                g_ddhModel2CameraRetry =
+                    (InterlockedCompareExchange(&g_ddhStormWarmStarted, 0, 0) != 0 &&
+                     InterlockedCompareExchange(&g_ddhStormWarmDone, 0, 0) == 0) ? 1 : 0;
             }
         }
         __try
@@ -2865,6 +2877,13 @@ static void DdhSummaryChartTick(void)
     {
         DdhSummaryChartHide();
         return;
+    }
+    if (g_ddhModel2CameraRetry && g_ddhSummaryChart.fatalCode &&
+        InterlockedCompareExchange(&g_ddhStormWarmDone, 0, 0) != 0)
+    {
+        g_ddhModel2CameraRetry = 0;
+        g_ddhModel2ParamsCode = 0;
+        DdhSummaryModelSync();
     }
     if (g_ddhModel2Visible && g_ddhModel2Ctrl && g_ddhModel2TeamColorSlot != 0xFFFFFFFFu)
         DdhModel2ApplyTeamColor(g_ddhModel2Ctrl, g_ddhModel2TeamColorSlot);

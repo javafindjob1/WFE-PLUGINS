@@ -321,6 +321,11 @@ static void DdhInstallVirtualWin32Hooks(void);
 /* 经 Storm SFile 读取游戏/地图内文件（阵亡总结肖像模型 CAMS 相机动画解析用）。 */
 static int DdhReadGameFile(const char* path, unsigned char** outData, unsigned* outSize);
 static void DdhWarmStormFileLookup(void);
+/* Storm SFile::Open 首次全局初始化预热状态：进行中时游戏线程不等待、走内存相机回退，预热完成后再补读。 */
+static volatile LONG g_ddhStormWarmStarted = 0;
+static volatile LONG g_ddhStormWarmBusy = 0;
+static volatile LONG g_ddhStormWarmDone = 0;
+static volatile LONG g_ddhStormWarmTid = 0;
 
 /* 统一的“调试开关”读取：优先 app_settings（key），其次环境变量，最后兼容旧的 %TEMP% 文件。
    带 8 项缓存，避免每帧重复开库。 */
@@ -7172,6 +7177,14 @@ static int DdhReadGameFile(const char* path, unsigned char** outData, unsigned* 
     if (outSize) *outSize = 0;
     if (!path || !path[0] || !outData || !outSize) return 0;
     if (!g_ddhSfOpen || !g_ddhSfGetSize || !g_ddhSfRead || !g_ddhSfClose) return 0;
+    /* 预热线程正在进行首次 SFile::Open（0.8~2 秒）时，其他线程（游戏线程弹出阵亡总结）
+       直接返回失败走内存相机回退，不阻塞等待；预热完成后由总结定时器补读模型文件。 */
+    const DWORD selfTid = GetCurrentThreadId();
+    const int isWarm = (InterlockedCompareExchange(&g_ddhStormWarmBusy, 0, 0) != 0 &&
+                        (DWORD)InterlockedCompareExchange(&g_ddhStormWarmTid, 0, 0) == selfTid);
+    if (!isWarm && InterlockedCompareExchange(&g_ddhStormWarmStarted, 0, 0) != 0 &&
+        InterlockedCompareExchange(&g_ddhStormWarmDone, 0, 0) == 0)
+        return 0;
     const int locked = g_ddhSfReadCsReady != 0;
     if (locked) EnterCriticalSection(&g_ddhSfReadCs);
     void* handle = NULL;
@@ -7222,7 +7235,12 @@ static void DdhWarmStormFileLookup(void)
     unsigned char* buf = NULL;
     unsigned size = 0;
     const DWORD t0 = GetTickCount();
+    InterlockedExchange(&g_ddhStormWarmStarted, 1);
+    InterlockedExchange(&g_ddhStormWarmTid, (LONG)GetCurrentThreadId());
+    InterlockedExchange(&g_ddhStormWarmBusy, 1);
     const int ok = DdhReadGameFile("units\\human\\Footman\\Footman_portrait.mdx", &buf, &size);
+    InterlockedExchange(&g_ddhStormWarmBusy, 0);
+    InterlockedExchange(&g_ddhStormWarmDone, 1);
     if (buf) free(buf);
     LogLine("StormWarm: ok=%d bytes=%u ms=%u", ok, size, (unsigned)(GetTickCount() - t0));
 }
