@@ -896,15 +896,18 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         __try
         {
             const uint32_t sModel = DdhMakeJassString(model);
-            /* 老接口是 23:44 那次确认能出模型的路径；新接口作为兜底。 */
-            if (g_ddhNatDzSetModelOld)
+            /* 优先 SetModel2(ctrl, path, colorId)：colorId 传击杀者所属玩家槽位，引擎内部
+               SetPortraitModel -> MapColorIndex 会按当前“联盟颜色模式”映射成实际显示颜色
+               （与控制台原生肖像同一套上色逻辑），不再固定为 0 号色。 */
+            if (g_ddhNatDzSetModel2)
             {
-                ((void (__cdecl*)(int, uint32_t, int, int))(uintptr_t)g_ddhNatDzSetModelOld)(ctrl, sModel, 0, 0);
+                ((void (__cdecl*)(uint32_t, uint32_t, uint32_t))(uintptr_t)g_ddhNatDzSetModel2)(
+                    (uint32_t)ctrl, sModel, ownerColor);
                 ok = 1;
             }
-            else if (g_ddhNatDzSetModel2)
+            else if (g_ddhNatDzSetModelOld)
             {
-                ((void (__cdecl*)(uint32_t, uint32_t, uint32_t))(uintptr_t)g_ddhNatDzSetModel2)((uint32_t)ctrl, sModel, 0u);
+                ((void (__cdecl*)(int, uint32_t, int, int))(uintptr_t)g_ddhNatDzSetModelOld)(ctrl, sModel, 0, 0);
                 ok = 1;
             }
         }
@@ -930,8 +933,8 @@ static int DdhModel2Update(uint32_t killerCode, float x, float y, float w, float
         }
         g_ddhModel2AnimStartTick = GetTickCount();
         if (InterlockedIncrement(&g_ddhModel2Created) <= 8)
-            LogLine("Summary3D: ctrl=0x%X code=0x%08X model=%s ok=1 anim=%d exc=%08X",
-                    ctrl, killerCode, model, animOk, (unsigned)exception);
+            LogLine("Summary3D: ctrl=0x%X code=0x%08X model=%s color=%u ok=1 anim=%d exc=%08X",
+                    ctrl, killerCode, model, ownerColor, animOk, (unsigned)exception);
         g_ddhSummaryModel2Code = killerCode;
         g_ddhModel2NeedReshow = 1;   /* 相机应用后做一次隐/显，避免首帧空白 */
         g_ddhModel2Color = ownerColor;
