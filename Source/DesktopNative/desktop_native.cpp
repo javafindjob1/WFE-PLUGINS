@@ -305,6 +305,19 @@ struct DetailRow {
     bool netValid = false;
     double percent = 0;
     bool summary = false;
+    std::wstring sourceCode;
+    bool sourceIllusion = false;
+    int ownerSlot = -999999;
+    bool playerRow = false;
+    bool expanded = false;
+    bool childRow = false;
+};
+
+struct BreakdownPlayerData {
+    int ownerSlot = -999999;
+    std::wstring label;
+    DetailRow summary;
+    std::vector<DetailRow> rows;
 };
 
 struct DetailData {
@@ -322,6 +335,12 @@ std::vector<UnitRow> g_units;
 std::vector<UnitRow> g_unitView;
 std::vector<HistoryRec> g_historyRows;
 std::vector<DetailRow> g_breakdown;
+std::vector<BreakdownPlayerData> g_breakdownPlayers;
+bool g_breakdownPlayerMode = false;
+const int kNoBreakdownOwner = -999999;
+int g_breakdownSelectedOwner = kNoBreakdownOwner;
+int g_breakdownSortColumn = 6;
+bool g_breakdownSortDesc = true;
 long long g_breakdownSeq = -1;
 std::wstring g_unitSelKey;   // 战场单位页当前选中单位（类型码 + 镜像状态），刷新后据此恢复选中
 bool g_unitRestoring = false; // FillUnits 恢复选中时不触发重复的伤害构成加载
@@ -1604,11 +1623,40 @@ void UpdateColumns(HWND list, const NativeColumn (&columns)[N]) {
     }
 }
 
+void UpdateBreakdownColumns() {
+    if (!g_bdList) return;
+    HDC dc = GetDC(g_bdList);
+    HFONT font = g_fontBold ? g_fontBold : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HGDIOBJ oldFont = dc ? SelectObject(dc, font) : nullptr;
+    for (size_t i = 0; i < sizeof(kBreakdownColumns) / sizeof(kBreakdownColumns[0]); ++i) {
+        std::wstring text = Tr(kBreakdownColumns[i].key);
+        if (g_breakdownPlayerMode && (int)i == g_breakdownSortColumn) {
+            text += g_breakdownSortDesc ? L" ▼" : L" ▲";
+        }
+        int width = S(kBreakdownColumns[i].width);
+        if (dc && !text.empty() && !kBreakdownColumns[i].truncateHeader) {
+            SIZE size = {};
+            if (GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &size)) {
+                width = std::max(width, (int)size.cx + S(18));
+            }
+        }
+        LVCOLUMNW column = {};
+        column.mask = LVCF_TEXT | LVCF_WIDTH;
+        column.pszText = (LPWSTR)text.c_str();
+        column.cx = width;
+        ListView_SetColumn(g_bdList, (int)i, &column);
+    }
+    if (dc) {
+        SelectObject(dc, oldFont);
+        ReleaseDC(g_bdList, dc);
+    }
+}
+
 void UpdateColumnTexts() {
     UpdateColumns(g_lists[0], kSettlementColumns);
     UpdateColumns(g_lists[1], kEventColumns);
     UpdateColumns(g_lists[2], kUnitColumns);
-    UpdateColumns(g_bdList, kBreakdownColumns);
+    UpdateBreakdownColumns();
     UpdateColumns(g_histList, kHistoryColumns);
 }
 
@@ -1704,6 +1752,8 @@ LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 LRESULT CALLBACK EventListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR);
 LRESULT CALLBACK EventHeaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR);
+LRESULT CALLBACK BreakdownListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR, DWORD_PTR);
 void RefreshAll(HWND hwnd);
 
@@ -1924,6 +1974,7 @@ void CreateControls(HWND parent) {
     StyleListFrame(g_bdList);
     AddColumns(g_bdList, kBreakdownColumns);
     RefreshListHeader(g_bdList);
+    SetWindowSubclass(g_bdList, BreakdownListProc, 8, 0);
     ShowWindow(g_lists[2], SW_HIDE);
 
     g_pageLabel = CreateLabel(parent, L"", SS_LEFT | SS_NOPREFIX);
@@ -2268,6 +2319,11 @@ void FillBreakdownList() {
         item.mask = LVIF_TEXT;
         item.iItem = ListView_GetItemCount(list);
         std::wstring source = CellText(row.source);
+        if (row.playerRow) {
+            source = std::wstring(row.expanded ? L"▾ " : L"▸ ") + source;
+        } else if (row.childRow) {
+            source = std::wstring(row.summary ? L"    " : L"        ") + source;
+        }
         item.pszText = (LPWSTR)source.c_str();
         int index = ListView_InsertItem(list, &item);
         ListView_SetItemText(list, index, 1, (LPWSTR)row.isAttack.c_str());
@@ -2414,15 +2470,363 @@ void BuildBreakdownFromStmt(sqlite3_stmt* stmt, const std::wstring& meta) {
     FillBreakdownList();
 }
 
+struct BreakdownSortValue {
+    bool valid = false;
+    double value = 0;
+};
+
+BreakdownSortValue BreakdownSortValueOf(const DetailRow& row, int column) {
+    switch (column) {
+    case 6: return { row.count > 0, row.raw };
+    case 7: return { row.engineValid, row.engine };
+    case 8: return { row.mapValid, row.map };
+    case 9: return { row.netValid, row.net };
+    case 10: return { true, row.percent };
+    default: return { true, 0 };
+    }
+}
+
+bool BreakdownRowBefore(const DetailRow& a, const DetailRow& b, int column, bool desc) {
+    BreakdownSortValue av = BreakdownSortValueOf(a, column);
+    BreakdownSortValue bv = BreakdownSortValueOf(b, column);
+    if (av.valid != bv.valid) return av.valid;
+    if (!av.valid) return false;
+    if (av.value == bv.value) return false;
+    return desc ? av.value > bv.value : av.value < bv.value;
+}
+
+std::wstring BreakdownPlayerLabel(int owner, const std::vector<DetailRow>& units) {
+    if (owner >= 0) {
+        const UnitRow* best = nullptr;
+        double bestDamage = -1.0;
+        for (const UnitRow& u : g_units) {
+            if (u.owner != owner || !u.hero || u.illusion) continue;
+            double damage = 0;
+            std::wstring unitCode = LowerText(TrimText(u.code));
+            for (const DetailRow& summary : units) {
+                if (summary.sourceIllusion) continue;
+                if (LowerText(TrimText(summary.sourceCode)) == unitCode) {
+                    damage += summary.raw;
+                }
+            }
+            if (!best || damage > bestDamage ||
+                (damage == bestDamage && u.addr < best->addr)) {
+                best = &u;
+                bestDamage = damage;
+            }
+        }
+        if (best) return UnitIdentityBase(best->name, best->title, best->code);
+    }
+    if (!units.empty()) {
+        std::wstring label = units.front().source;
+        if (label.rfind(L"Σ ", 0) == 0) label = label.substr(2);
+        return label;
+    }
+    return owner >= 0 ? PlayerText(owner) : L"?";
+}
+
+void RebuildSettlementBreakdownView() {
+    g_breakdown.clear();
+    if (!g_breakdownPlayerMode) {
+        FillBreakdownList();
+        return;
+    }
+    std::vector<const BreakdownPlayerData*> players;
+    players.reserve(g_breakdownPlayers.size());
+    for (const BreakdownPlayerData& player : g_breakdownPlayers) players.push_back(&player);
+    std::stable_sort(players.begin(), players.end(),
+        [](const BreakdownPlayerData* a, const BreakdownPlayerData* b) {
+            return BreakdownRowBefore(a->summary, b->summary,
+                g_breakdownSortColumn, g_breakdownSortDesc);
+        });
+
+    for (const BreakdownPlayerData* player : players) {
+        DetailRow playerRow = player->summary;
+        playerRow.playerRow = true;
+        playerRow.expanded = g_breakdownSelectedOwner != kNoBreakdownOwner &&
+            g_breakdownSelectedOwner == player->ownerSlot;
+        playerRow.ownerSlot = player->ownerSlot;
+        g_breakdown.push_back(playerRow);
+        if (!playerRow.expanded) continue;
+
+        std::vector<DetailRow> summaries;
+        std::vector<DetailRow> combos;
+        for (const DetailRow& row : player->rows) {
+            if (row.summary) summaries.push_back(row);
+            else combos.push_back(row);
+        }
+        auto before = [](const DetailRow& a, const DetailRow& b) {
+            return BreakdownRowBefore(a, b, g_breakdownSortColumn, g_breakdownSortDesc);
+        };
+        std::stable_sort(summaries.begin(), summaries.end(), before);
+        std::stable_sort(combos.begin(), combos.end(), before);
+        for (DetailRow row : summaries) {
+            row.childRow = true;
+            g_breakdown.push_back(row);
+        }
+        for (DetailRow row : combos) {
+            row.childRow = true;
+            g_breakdown.push_back(row);
+        }
+    }
+    FillBreakdownList();
+}
+
+LRESULT CALLBACK BreakdownListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR) {
+    switch (msg) {
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && g_breakdownPlayerMode) {
+            POINT point = {};
+            GetCursorPos(&point);
+            ScreenToClient(hwnd, &point);
+            LVHITTESTINFO hit = {};
+            hit.pt = point;
+            ListView_SubItemHitTest(hwnd, &hit);
+            if (hit.iItem >= 0 && hit.iItem < (int)g_breakdown.size() &&
+                g_breakdown[hit.iItem].playerRow) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+        }
+        break;
+    case WM_NOTIFY: {
+        NMHDR* header = (NMHDR*)lp;
+        if (header->hwndFrom == ListView_GetHeader(hwnd)) {
+            if ((header->code == HDN_ITEMCLICK || header->code == NM_CLICK) &&
+                g_breakdownPlayerMode) {
+                NMHEADERW* headerClick = (NMHEADERW*)lp;
+                int column = headerClick->iItem;
+                if (column >= 6 && column <= 10) {
+                    if (g_breakdownSortColumn == column) {
+                        g_breakdownSortDesc = !g_breakdownSortDesc;
+                    } else {
+                        g_breakdownSortColumn = column;
+                        g_breakdownSortDesc = true;
+                    }
+                    UpdateBreakdownColumns();
+                    RebuildSettlementBreakdownView();
+                    return 0;
+                }
+            }
+        }
+        break;
+    }
+    }
+    (void)wp;
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+/* 死亡结算伤害构成：先按来源玩家（source_owner）汇总，玩家行名称取该玩家控制的英雄名；
+   每个玩家名下再按单位来源汇总 + 来源×攻击构成组合分组（占比以该玩家里净掉血为分母）。 */
+void BuildSettlementBreakdownFromStmt(sqlite3_stmt* stmt, const std::wstring& meta) {
+    SetWindowTextW(g_bdMeta, meta.c_str());
+    struct SettlementCombo {
+        DetailRow row;
+        std::wstring identity;
+    };
+    std::vector<SettlementCombo> groups;
+    std::map<std::wstring, size_t> groupIndex;
+    double rawTotal = 0;
+    double netTotal = 0;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        unsigned sourceAddr = (unsigned)sqlite3_column_int64(stmt, 0);
+        std::wstring sourceCode = ColText(stmt, 1);
+        std::wstring sourceName = Wc3Clean(ColText(stmt, 2));
+        double amount = sqlite3_column_double(stmt, 3);
+        double engine = sqlite3_column_double(stmt, 4);
+        double finalValue = sqlite3_column_double(stmt, 5);
+        double actual = sqlite3_column_double(stmt, 6);
+        int attackType = sqlite3_column_int(stmt, 10);
+        unsigned mask = (unsigned)sqlite3_column_int64(stmt, 11);
+        long long flag = sqlite3_column_int64(stmt, 12);
+        long long finalFlags = sqlite3_column_int64(stmt, 13);
+        unsigned unitFlags = (unsigned)sqlite3_column_int64(stmt, 14);
+        int ownerSlot = sqlite3_column_int(stmt, 15);
+        bool illusion = (unitFlags & 4) != 0;
+        const UnitRow* unit = FindEventUnit(sourceCode, illusion);
+        if (unit) {
+            sourceName = MirrorLabelHost(
+                UnitIdentityBase(unit->name, unit->title, sourceCode), illusion);
+        }
+        std::wstring label = !sourceName.empty()
+            ? sourceName
+            : !sourceCode.empty() ? sourceCode : Fmt(L"%d", sourceAddr);
+        if (illusion && label.find(L"镜像") == std::wstring::npos) {
+            label += L"（镜像）";
+        }
+
+        int damageType = -1;
+        if (mask != 0) {
+            for (int bit = 31; bit >= 0; --bit) {
+                if (mask & (1u << bit)) { damageType = bit; break; }
+            }
+        }
+        std::wstring damageTypeText = damageType >= 0
+            ? Fmt(L"%d", damageType)
+            : L"0x" + Fmt(L"%X", mask);
+        int isAttack = (flag & 0x100) != 0 ? 1 : 0;
+        int isRanged = (flag & 1) != 0 ? 1 : 0;
+        std::wstring identity = LowerText(TrimText(sourceCode)) +
+            (illusion ? L"\x01M" : L"\x01N");
+        std::wstring key = std::to_wstring(ownerSlot) + L"\x01" + identity +
+            L"\x01" + std::to_wstring(isAttack) + L"\x01" +
+            std::to_wstring(isRanged) + L"\x01" + std::to_wstring(attackType) +
+            L"\x01" + damageTypeText;
+        auto found = groupIndex.find(key);
+        if (found == groupIndex.end()) {
+            DetailRow group;
+            group.source = label;
+            group.isAttack = isAttack ? L"1" : L"0";
+            group.isRanged = isRanged ? L"1" : L"0";
+            group.attackType = Fmt(L"%d", attackType);
+            group.damageType = damageTypeText;
+            group.sourceCode = sourceCode;
+            group.sourceIllusion = illusion;
+            group.ownerSlot = ownerSlot;
+            groupIndex[key] = groups.size();
+            groups.push_back({ group, identity });
+            found = groupIndex.find(key);
+        }
+        DetailRow& group = groups[found->second].row;
+        bool engineValid = engine > 0.005;
+        bool finalValid = (finalFlags & 1) != 0;
+        double effective = finalValid ? finalValue : actual;
+        group.count++;
+        group.raw += amount;
+        if (engineValid) {
+            group.engine += engine;
+            group.engineValid = true;
+        }
+        group.map += effective;
+        group.mapValid = true;
+        group.net += actual;
+        group.netValid = true;
+        rawTotal += amount;
+        netTotal += actual;
+    }
+    sqlite3_finalize(stmt);
+
+    std::vector<BreakdownPlayerData> players;
+    std::map<int, size_t> playerIndex;
+    for (size_t i = 0; i < groups.size(); ++i) {
+        const DetailRow& group = groups[i].row;
+        int ownerSlot = group.ownerSlot;
+        auto found = playerIndex.find(ownerSlot);
+        if (found == playerIndex.end()) {
+            BreakdownPlayerData player;
+            player.ownerSlot = ownerSlot;
+            player.summary.summary = true;
+            player.summary.isAttack = Tr(L"native.summary");
+            player.summary.ownerSlot = ownerSlot;
+            playerIndex[ownerSlot] = players.size();
+            players.push_back(player);
+            found = playerIndex.find(ownerSlot);
+        }
+        BreakdownPlayerData& player = players[found->second];
+        player.summary.count += group.count;
+        player.summary.raw += group.raw;
+        player.summary.engine += group.engine;
+        player.summary.engineValid |= group.engineValid;
+        player.summary.map += group.map;
+        player.summary.mapValid |= group.mapValid;
+        player.summary.net += group.net;
+        player.summary.netValid |= group.netValid;
+        player.rows.push_back(group);
+    }
+
+    auto globalPercent = [&](double net, double raw) {
+        return netTotal > 0 ? net / netTotal * 100.0
+            : rawTotal > 0 ? raw / rawTotal * 100.0 : 0.0;
+    };
+
+    for (BreakdownPlayerData& player : players) {
+        std::vector<DetailRow> combos = std::move(player.rows);
+        player.rows.clear();
+        std::map<std::wstring, size_t> unitIndex;
+        std::vector<DetailRow> unitSummaries;
+        double ownerRaw = 0;
+        double ownerNet = 0;
+        for (const DetailRow& group : combos) {
+            ownerRaw += group.raw;
+            ownerNet += group.net;
+            std::wstring id = LowerText(TrimText(group.sourceCode)) +
+                (group.sourceIllusion ? L"\x01M" : L"\x01N");
+            auto found = unitIndex.find(id);
+            if (found == unitIndex.end()) {
+                DetailRow summary;
+                summary.source = L"Σ " + group.source;
+                summary.isAttack = Tr(L"native.summary");
+                summary.summary = true;
+                summary.sourceCode = group.sourceCode;
+                summary.sourceIllusion = group.sourceIllusion;
+                summary.ownerSlot = player.ownerSlot;
+                unitIndex[id] = unitSummaries.size();
+                unitSummaries.push_back(summary);
+                found = unitIndex.find(id);
+            }
+            DetailRow& summary = unitSummaries[found->second];
+            summary.count += group.count;
+            summary.raw += group.raw;
+            summary.engine += group.engine;
+            summary.engineValid |= group.engineValid;
+            summary.map += group.map;
+            summary.mapValid |= group.mapValid;
+            summary.net += group.net;
+            summary.netValid |= group.netValid;
+        }
+        auto localPercent = [&](double net, double raw) {
+            return ownerNet > 0 ? net / ownerNet * 100.0
+                : ownerRaw > 0 ? raw / ownerRaw * 100.0 : 0.0;
+        };
+        for (DetailRow& summary : unitSummaries) {
+            summary.percent = localPercent(summary.net, summary.raw);
+        }
+        for (DetailRow& combo : combos) {
+            combo.percent = localPercent(combo.net, combo.raw);
+        }
+        std::stable_sort(unitSummaries.begin(), unitSummaries.end(),
+            [](const DetailRow& a, const DetailRow& b) { return a.raw > b.raw; });
+        std::stable_sort(combos.begin(), combos.end(),
+            [](const DetailRow& a, const DetailRow& b) { return a.raw > b.raw; });
+        player.label = BreakdownPlayerLabel(player.ownerSlot, unitSummaries);
+        player.summary.source = L"Σ " + player.label;
+        player.summary.percent = globalPercent(player.summary.net, player.summary.raw);
+        player.rows = std::move(unitSummaries);
+        player.rows.insert(player.rows.end(), combos.begin(), combos.end());
+    }
+
+    bool foundSelected = false;
+    for (const BreakdownPlayerData& player : players) {
+        if (player.ownerSlot == g_breakdownSelectedOwner) { foundSelected = true; break; }
+    }
+    if (!foundSelected) g_breakdownSelectedOwner = kNoBreakdownOwner;
+
+    std::stable_sort(players.begin(), players.end(),
+        [](const BreakdownPlayerData& a, const BreakdownPlayerData& b) {
+            return a.summary.raw > b.summary.raw;
+        });
+    g_breakdownPlayers = std::move(players);
+    g_breakdownPlayerMode = true;
+    UpdateBreakdownColumns();
+    RebuildSettlementBreakdownView();
+}
+
 void LoadBreakdown(long long seq) {
+    if (g_breakdownSeq != seq) g_breakdownSelectedOwner = kNoBreakdownOwner;
     g_breakdownSeq = seq;
     g_breakdown.clear();
+    g_breakdownPlayers.clear();
+    g_breakdownPlayerMode = true;
     if (!g_bdList) return;
     const Settlement* settle = nullptr;
     for (const Settlement& row : g_settlements) {
         if (row.seq == seq) { settle = &row; break; }
     }
     if (!settle) {
+        g_breakdownSelectedOwner = kNoBreakdownOwner;
+        g_breakdownPlayerMode = false;
+        UpdateBreakdownColumns();
         SetWindowTextW(g_bdMeta, L"");
         FillBreakdownList();
         return;
@@ -2430,7 +2834,7 @@ void LoadBreakdown(long long seq) {
 
     std::string sql =
         "SELECT source,source_code,source_name,amount,engine,final,actual,hp_before,"
-        "hp_after,hp_valid,attack_type,damage_mask,flag,final_flags,unit_flags "
+        "hp_after,hp_valid,attack_type,damage_mask,flag,final_flags,unit_flags,source_owner "
         "FROM game_events WHERE session_id=?1 AND victim=?2 "
         "AND hp_valid=1 AND actual>0.005";
     bool useTicks = settle->firstTick > 0 && settle->lastTick >= settle->firstTick;
@@ -2439,6 +2843,8 @@ void LoadBreakdown(long long seq) {
     sql += " ORDER BY wall_ms,seq;";
     sqlite3_stmt* stmt = nullptr;
     if (!Prepare(sql.c_str(), &stmt)) {
+        g_breakdownPlayerMode = false;
+        UpdateBreakdownColumns();
         FillBreakdownList();
         return;
     }
@@ -2450,15 +2856,19 @@ void LoadBreakdown(long long seq) {
     } else {
         sqlite3_bind_int64(stmt, 3, settle->wall);
     }
-    BuildBreakdownFromStmt(stmt, CellText(
+    BuildSettlementBreakdownFromStmt(stmt, CellText(
         UnitLabelText(settle->name, settle->code, settle->victim)));
 }
 
 /* 战场单位页：按选中单位所属玩家（source_owner）汇总该玩家名下所有单位造成的伤害，
-   分组口径与死亡结算伤害构成一致（来源 Σ 汇总 + 来源×攻击构成组合，保留“伤害来源”列）。 */
+   分组口径与死亡结算的单位层一致（来源 Σ 汇总 + 来源×攻击构成组合，保留“伤害来源”列）。 */
 void LoadUnitBreakdown(const UnitRow& unit) {
     g_breakdownSeq = -1;
     g_breakdown.clear();
+    g_breakdownPlayers.clear();
+    g_breakdownPlayerMode = false;
+    g_breakdownSelectedOwner = kNoBreakdownOwner;
+    UpdateBreakdownColumns();
     if (!g_bdList) return;
     std::string sql =
         "SELECT source,source_code,source_name,amount,engine,final,actual,hp_before,"
@@ -4620,6 +5030,19 @@ LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_NOTIFY: {
         NMHDR* header = (NMHDR*)lp;
+        if (header->hwndFrom == g_bdList && header->code == NM_CLICK &&
+            g_breakdownPlayerMode) {
+            NMITEMACTIVATE* activate = (NMITEMACTIVATE*)lp;
+            if (activate->iItem >= 0 && activate->iItem < (int)g_breakdown.size()) {
+                const DetailRow& row = g_breakdown[activate->iItem];
+                if (row.playerRow) {
+                    g_breakdownSelectedOwner = g_breakdownSelectedOwner == row.ownerSlot
+                        ? kNoBreakdownOwner : row.ownerSlot;
+                    RebuildSettlementBreakdownView();
+                    return 0;
+                }
+            }
+        }
         if (header->hwndFrom == g_lists[1] && header->code == NM_CLICK &&
             (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
             POINT point = {};

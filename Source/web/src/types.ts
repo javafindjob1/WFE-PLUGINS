@@ -208,6 +208,13 @@ export interface EventPage {
   rows: DamageEventRow[]
 }
 
+export interface BreakdownPlayer {
+  ownerSlot: number
+  label: string
+  summary: BreakdownRow
+  rows: BreakdownRow[]
+}
+
 export interface SettlementDetail {
   schemaVersion: number
   type: 'settlement-detail'
@@ -218,6 +225,7 @@ export interface SettlementDetail {
   eventCount: number
   error: string
   rows: BreakdownRow[]
+  players: BreakdownPlayer[]
 }
 
 export interface UnitDetail {

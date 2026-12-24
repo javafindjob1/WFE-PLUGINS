@@ -653,6 +653,60 @@ button {
 .breakdown-table col:nth-child(10) { width: 68px; }
 .breakdown-table col:nth-child(11) { width: 45px; }
 
+.breakdown-table th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.breakdown-table th.sortable:hover,
+.breakdown-table th.sortable.active {
+  color: var(--gold-bright);
+}
+
+.breakdown-table th .sort-arrow {
+  display: inline-block;
+  min-width: 7px;
+  margin-left: 2px;
+  font-size: 7px;
+  line-height: 1;
+  vertical-align: 1px;
+}
+
+.breakdown-table tbody tr.player-row {
+  cursor: pointer;
+}
+
+.breakdown-table tbody tr.player-row td {
+  color: #e5bd63;
+  background: rgba(214, 173, 82, 0.085);
+  font-weight: 600;
+}
+
+.breakdown-table tbody tr.player-row.selected td,
+.breakdown-table tbody tr.player-row:hover td {
+  color: #f6e7c6;
+  background: linear-gradient(90deg, rgba(222, 175, 69, 0.24), rgba(222, 175, 69, 0.08));
+}
+
+.breakdown-table tbody tr.player-row.selected td:first-child {
+  box-shadow: inset 3px 0 0 rgba(239, 195, 98, 0.82);
+}
+
+.breakdown-table tbody tr.child-row td:first-child {
+  padding-left: 14px;
+}
+
+.breakdown-table tbody tr.child-row.combo-row td:first-child {
+  padding-left: 22px;
+}
+
+.expand-arrow {
+  display: inline-block;
+  width: 10px;
+  color: var(--gold);
+  font-size: 9px;
+}
+
 .source-bars {
   min-height: 0;
   padding: 5px 9px 5px;
@@ -1949,6 +2003,16 @@ html[data-skin] .data-table tbody tr:hover td {
 }
 
 html[data-skin] .data-table tbody tr.selected td {
+  background: linear-gradient(90deg, var(--selection-a), var(--selection-b));
+  color: var(--selected-text);
+}
+
+html[data-skin] .breakdown-table tbody tr.player-row td {
+  background: var(--selection-b);
+}
+
+html[data-skin] .breakdown-table tbody tr.player-row.selected td,
+html[data-skin] .breakdown-table tbody tr.player-row:hover td {
   background: linear-gradient(90deg, var(--selection-a), var(--selection-b));
   color: var(--selected-text);
 }

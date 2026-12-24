@@ -983,18 +983,44 @@ internal sealed class NativeDesktopForm : Form
 
     private sealed class DetailDialog : Form
     {
+        private readonly List<BreakdownPlayer>? _players;
+        private readonly List<BreakdownRow> _rows;
+        private readonly DataGridView _grid;
+        private readonly Font _boldFont;
+        private readonly string[] _baseHeaders =
+        {
+            "伤害来源", "是否攻击", "是否远程", "攻击类型", "伤害类型", "笔数",
+            "原始伤害", "引擎伤害", "地图伤害", "净掉血", "占比",
+        };
+        private int _selectedOwner = int.MinValue;
+        private int _sortColumn = 6;
+        private bool _sortDescending = true;
+
         public DetailDialog(SettlementRow row, SettlementDetail detail)
             : this("伤害构成 · " + UnitLabel(row),
                 detail.Error.Length > 0
                     ? detail.Error
                     : $"死亡 {row.DiedAt} · 总伤害 {N(row.TotalDamage)} · 笔数 {row.Hits} · " +
                       $"最大单次 {N(row.MaxHit)} · 最惨1秒 {N(row.Peak1s)}",
+                detail.Players.Count > 0 ? detail.Players : null,
                 detail.Rows)
         {
         }
 
         public DetailDialog(string titleText, string metaText, List<BreakdownRow> rows)
+            : this(titleText, metaText, null, rows)
         {
+        }
+
+        private DetailDialog(
+            string titleText,
+            string metaText,
+            List<BreakdownPlayer>? players,
+            List<BreakdownRow> rows)
+        {
+            _players = players;
+            _rows = rows;
+            _boldFont = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold);
             Text = "伤害构成";
             StartPosition = FormStartPosition.CenterParent;
             Size = new Size(980, 640);
@@ -1026,7 +1052,7 @@ internal sealed class NativeDesktopForm : Form
                 BackColor = PageBack,
             };
 
-            var grid = new Grid
+            _grid = new Grid
             {
                 Dock = DockStyle.Fill,
                 AllowUserToAddRows = false,
@@ -1061,43 +1087,23 @@ internal sealed class NativeDesktopForm : Form
                 },
                 AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle { BackColor = GridAltBack },
             };
-            grid.Columns.AddRange(
-                new DataGridViewTextBoxColumn { HeaderText = "伤害来源", Width = 220, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "是否攻击", Width = 80, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "是否远程", Width = 80, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "攻击类型", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "伤害类型", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "笔数", Width = 60, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "原始伤害", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "引擎伤害", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "地图伤害", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "净掉血", Width = 90, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable },
-                new DataGridViewTextBoxColumn { HeaderText = "占比", Width = 70, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
-
-            foreach (BreakdownRow item in rows)
+            int[] widths = { 220, 80, 80, 90, 90, 60, 90, 90, 90, 90, 70 };
+            for (int i = 0; i < _baseHeaders.Length; i++)
             {
-                grid.Rows.Add(
-                    Cell(item.Source),
-                    item.IsAttack,
-                    item.IsRanged,
-                    item.AttackType,
-                    item.DamageType,
-                    item.Count,
-                    item.Count > 0 ? N(item.Raw) : "?",
-                    item.EngineValid ? N(item.Engine) : "?",
-                    item.EffectiveValid ? N(item.Effective) : "?",
-                    item.NetValid ? N(item.Net) : "?",
-                    item.Percent.ToString("F1", CultureInfo.InvariantCulture) + "%");
-                if (item.Summary && grid.Rows.Count > 0)
+                bool sortable = players != null && i >= 6 && i <= 10;
+                _grid.Columns.Add(new DataGridViewTextBoxColumn
                 {
-                    grid.Rows[grid.Rows.Count - 1].DefaultCellStyle = new DataGridViewCellStyle
-                    {
-                        BackColor = GridAltBack,
-                        ForeColor = Gold,
-                        Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold),
-                    };
-                }
+                    HeaderText = _baseHeaders[i],
+                    Width = widths[i],
+                    ReadOnly = true,
+                    SortMode = sortable
+                        ? DataGridViewColumnSortMode.Programmatic
+                        : DataGridViewColumnSortMode.NotSortable,
+                });
             }
+            _grid.CellClick += OnCellClick;
+            _grid.ColumnHeaderMouseClick += OnHeaderClick;
+            Populate();
 
             var host = new Panel
             {
@@ -1105,18 +1111,128 @@ internal sealed class NativeDesktopForm : Form
                 BackColor = PageBack,
                 Padding = new Padding(12, 0, 12, 12),
             };
-            host.Controls.Add(grid);
+            host.Controls.Add(_grid);
             Controls.Add(host);
             Controls.Add(meta);
             Controls.Add(title);
             FormClosed += (_, _) =>
             {
                 title.Font.Dispose();
-                foreach (DataGridViewRow gridRow in grid.Rows)
-                {
-                    gridRow.DefaultCellStyle?.Font?.Dispose();
-                }
+                _boldFont.Dispose();
             };
+        }
+
+        private (bool Valid, double Value) SortValue(BreakdownRow row) => _sortColumn switch
+        {
+            6 => (row.Count > 0, row.Raw),
+            7 => (row.EngineValid, row.Engine),
+            8 => (row.EffectiveValid, row.Effective),
+            9 => (row.NetValid, row.Net),
+            _ => (true, row.Percent),
+        };
+
+        private int CompareRows(BreakdownRow a, BreakdownRow b)
+        {
+            (bool av, double an) = SortValue(a);
+            (bool bv, double bn) = SortValue(b);
+            if (av != bv) return av ? -1 : 1;
+            if (an == bn) return 0;
+            if (_sortDescending) return bn.CompareTo(an);
+            return an.CompareTo(bn);
+        }
+
+        private void UpdateHeaderArrows()
+        {
+            for (int i = 0; i < _grid.Columns.Count; i++)
+            {
+                _grid.Columns[i].HeaderText = _baseHeaders[i];
+            }
+            if (_players == null) return;
+            string arrow = _sortDescending ? " ▼" : " ▲";
+            _grid.Columns[_sortColumn].HeaderText = _baseHeaders[_sortColumn] + arrow;
+        }
+
+        private void OnHeaderClick(object? sender, DataGridViewCellMouseEventArgs e)
+        {
+            if (_players == null || e.ColumnIndex < 6 || e.ColumnIndex > 10) return;
+            if (_sortColumn == e.ColumnIndex)
+                _sortDescending = !_sortDescending;
+            else
+            {
+                _sortColumn = e.ColumnIndex;
+                _sortDescending = true;
+            }
+            UpdateHeaderArrows();
+            Populate();
+        }
+
+        private void OnCellClick(object? sender, DataGridViewCellEventArgs e)
+        {
+            if (_players == null || e.RowIndex < 0) return;
+            if (_grid.Rows[e.RowIndex].Tag is not int ownerSlot) return;
+            _selectedOwner = _selectedOwner == ownerSlot ? int.MinValue : ownerSlot;
+            Populate();
+        }
+
+        private void AddRow(BreakdownRow item, bool summary, int indent, string? sourceOverride = null)
+        {
+            _grid.Rows.Add(
+                sourceOverride ?? Cell(item.Source),
+                item.IsAttack,
+                item.IsRanged,
+                item.AttackType,
+                item.DamageType,
+                item.Count,
+                item.Count > 0 ? N(item.Raw) : "?",
+                item.EngineValid ? N(item.Engine) : "?",
+                item.EffectiveValid ? N(item.Effective) : "?",
+                item.NetValid ? N(item.Net) : "?",
+                item.Percent.ToString("F1", CultureInfo.InvariantCulture) + "%");
+            DataGridViewRow row = _grid.Rows[_grid.Rows.Count - 1];
+            if (summary)
+            {
+                row.DefaultCellStyle = new DataGridViewCellStyle
+                {
+                    BackColor = GridAltBack,
+                    ForeColor = Gold,
+                    Font = _boldFont,
+                };
+            }
+            if (indent > 0)
+            {
+                row.Cells[0].Style.Padding = new Padding(indent, 0, 0, 0);
+            }
+        }
+
+        private void Populate()
+        {
+            _grid.Rows.Clear();
+            if (_players == null)
+            {
+                foreach (BreakdownRow item in _rows)
+                {
+                    AddRow(item, item.Summary, 0);
+                }
+                return;
+            }
+
+            UpdateHeaderArrows();
+            var comparer = Comparer<BreakdownRow>.Create(CompareRows);
+            foreach (BreakdownPlayer player in _players.OrderBy(x => x.Summary, comparer))
+            {
+                bool expanded = player.OwnerSlot == _selectedOwner;
+                AddRow(player.Summary, true, 0, (expanded ? "▾ " : "▸ ") + Cell(player.Summary.Source));
+                _grid.Rows[_grid.Rows.Count - 1].Tag = player.OwnerSlot;
+                if (!expanded) continue;
+                foreach (BreakdownRow row in player.Rows.Where(x => x.Summary).OrderBy(x => x, comparer))
+                {
+                    AddRow(row, true, 14);
+                }
+                foreach (BreakdownRow row in player.Rows.Where(x => !x.Summary).OrderBy(x => x, comparer))
+                {
+                    AddRow(row, false, 22);
+                }
+            }
         }
     }
 

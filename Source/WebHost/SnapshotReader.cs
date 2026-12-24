@@ -399,9 +399,13 @@ internal static class SnapshotReader
             return result;
         }
 
-        ResolveEventNames(conn, sessionId, events);
+        var view = new SettlementSnapshot();
+        ReadUnits(conn, view, sessionId);
+        view.Events.AddRange(events);
+        ResolveIdentities(view);
         result.EventCount = events.Count;
         result.Rows = BuildBreakdown(events);
+        result.Players = BuildPlayerBreakdown(events, view.Units);
         if (totalDamage > 0.005 && events.Sum(NetValue) <= 0.005)
             result.Error = "这条死亡记录有总伤害，但没有匹配到有效的净掉血事件";
         return result;
@@ -1176,6 +1180,116 @@ internal static class SnapshotReader
                 if (source.OwnerSlot >= 0) row.SourceOwner = source.OwnerSlot;
             }
         }
+    }
+
+    private static List<BreakdownPlayer> BuildPlayerBreakdown(
+        List<DamageEventRow> events,
+        List<UnitRow> units)
+    {
+        if (events.Count == 0) return new List<BreakdownPlayer>();
+        double rawTotal = events.Sum(x => x.Amount);
+        double netTotal = events.Sum(NetValue);
+        double Percent(double net, double raw) =>
+            netTotal > 0 ? net / netTotal * 100 : rawTotal > 0 ? raw / rawTotal * 100 : 0;
+
+        var players = new List<BreakdownPlayer>();
+        foreach (IGrouping<int, DamageEventRow> ownerGroup in events.GroupBy(x => x.SourceOwner))
+        {
+            List<DamageEventRow> ownerEvents = ownerGroup.ToList();
+            string label = PlayerHeroLabel(ownerGroup.Key, ownerEvents, units);
+            var summary = new BreakdownRow
+            {
+                Source = "Σ " + label,
+                IsAttack = "汇总",
+                Summary = true,
+            };
+            foreach (DamageEventRow row in ownerEvents)
+            {
+                summary.Count++;
+                summary.Raw += row.Amount;
+                if (row.EngineValid)
+                {
+                    summary.Engine += row.Engine;
+                    summary.EngineValid = true;
+                }
+                if (row.EffectiveValid)
+                {
+                    summary.Effective += row.Effective;
+                    summary.EffectiveValid = true;
+                }
+                summary.Net += NetValue(row);
+                summary.NetValid |= row.HpValid;
+            }
+            summary.Percent = Percent(summary.Net, summary.Raw);
+            players.Add(new BreakdownPlayer
+            {
+                OwnerSlot = ownerGroup.Key,
+                Label = label,
+                Summary = summary,
+                Rows = BuildBreakdown(ownerEvents),
+            });
+        }
+
+        return players
+            .OrderByDescending(x => x.Summary.Raw)
+            .ThenByDescending(x => x.Summary.Net)
+            .ToList();
+    }
+
+    /// <summary>
+    /// 玩家汇总行名称：该玩家控制的英雄名称（称谓+名称，取 game_units 中非镜像英雄，
+    /// 多个英雄时取本次结算中伤害最高的一个）；没有英雄时回退到伤害最高的来源单位名。
+    /// </summary>
+    private static string PlayerHeroLabel(
+        int ownerSlot,
+        List<DamageEventRow> events,
+        List<UnitRow> units)
+    {
+        if (ownerSlot >= 0)
+        {
+            var heroes = units
+                .Where(u => u.OwnerSlot == ownerSlot && u.Hero && !u.Illusion)
+                .ToList();
+            if (heroes.Count > 0)
+            {
+                var damageByCode = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (DamageEventRow row in events)
+                {
+                    if (row.SourceIllusion) continue;
+                    string code = (row.SourceCode ?? "").Trim();
+                    if (code.Length == 0) continue;
+                    damageByCode.TryGetValue(code, out double current);
+                    damageByCode[code] = current + row.Amount;
+                }
+                UnitRow best = heroes
+                    .OrderByDescending(u =>
+                        damageByCode.TryGetValue((u.TypeCode ?? "").Trim(), out double value) ? value : 0)
+                    .ThenBy(u => u.Addr)
+                    .First();
+                return Wc3Text.UnitIdentity(best.Name, best.Title, best.TypeCode);
+            }
+        }
+
+        var sourceGroups = new Dictionary<string, (double Raw, DamageEventRow Row)>(StringComparer.Ordinal);
+        foreach (DamageEventRow row in events)
+        {
+            string key = SourceIdentity(row);
+            if (!sourceGroups.TryGetValue(key, out var group))
+                group = (0, row);
+            group.Raw += row.Amount;
+            group.Row = row;
+            sourceGroups[key] = group;
+        }
+        if (sourceGroups.Count > 0)
+        {
+            return sourceGroups.Values
+                .OrderByDescending(x => x.Raw)
+                .Select(x => SourceLabel(x.Row))
+                .First();
+        }
+        return ownerSlot >= 0
+            ? "Player " + (ownerSlot + 1).ToString(CultureInfo.InvariantCulture)
+            : "?";
     }
 
     private static List<BreakdownRow> BuildBreakdown(List<DamageEventRow> events)

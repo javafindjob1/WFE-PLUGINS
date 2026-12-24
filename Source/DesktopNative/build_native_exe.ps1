@@ -22,7 +22,9 @@ function Find-Msvc {
         'C:\Program Files\Microsoft Visual Studio\18\Insiders\VC\Tools\MSVC',
         'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC',
         'C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Tools\MSVC',
-        'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC'
+        'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\MSVC',
+        'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC',
+        'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC'
     )
     $all = @()
     foreach ($base in $bases) {

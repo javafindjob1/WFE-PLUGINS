@@ -179,6 +179,16 @@ internal sealed class SettlementDetail
     public int EventCount { get; set; }
     public string Error { get; set; } = "";
     public List<BreakdownRow> Rows { get; set; } = new();
+    /// <summary>死亡结算伤害构成的第一层：按来源玩家汇总，Rows 为该玩家名下单位分组。</summary>
+    public List<BreakdownPlayer> Players { get; set; } = new();
+}
+
+internal sealed class BreakdownPlayer
+{
+    public int OwnerSlot { get; set; } = -1;
+    public string Label { get; set; } = "";
+    public BreakdownRow Summary { get; set; } = new();
+    public List<BreakdownRow> Rows { get; set; } = new();
 }
 
 internal sealed class UnitDetail

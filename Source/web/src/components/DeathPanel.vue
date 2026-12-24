@@ -8,6 +8,8 @@ import {
 } from '../format'
 import { t } from '../i18n'
 import type {
+  BreakdownPlayer,
+  BreakdownRow,
   EventUnitFilter,
   SettlementDetail,
   SettlementPage,
@@ -82,8 +84,97 @@ const selected = computed(() =>
   ?? null,
 )
 
-const breakdownRows = computed(() => {
-  return props.detail && props.detail.seq === selected.value?.seq ? props.detail.rows : []
+type SortKey = 'raw' | 'engine' | 'effective' | 'net' | 'percent'
+interface BreakdownViewRow {
+  key: string
+  row: BreakdownRow
+  level: 'player' | 'unit' | 'combo'
+  ownerSlot?: number
+  expanded?: boolean
+}
+
+const selectedPlayer = ref<number | null>(null)
+const sortKey = ref<SortKey>('raw')
+const sortDesc = ref(true)
+
+watch(
+  () => props.detail?.seq ?? null,
+  () => {
+    selectedPlayer.value = null
+  },
+)
+
+const detailPlayers = computed<BreakdownPlayer[]>(() => {
+  if (!props.detail || props.detail.seq !== selected.value?.seq) return []
+  return props.detail.players ?? []
+})
+
+function sortValue(row: BreakdownRow, key: SortKey): { valid: boolean; value: number } {
+  switch (key) {
+    case 'raw':
+      return { valid: row.count > 0, value: row.raw }
+    case 'engine':
+      return { valid: row.engineValid, value: row.engine }
+    case 'effective':
+      return { valid: row.effectiveValid, value: row.effective }
+    case 'net':
+      return { valid: row.netValid, value: row.net }
+    case 'percent':
+      return { valid: true, value: row.percent }
+  }
+}
+
+function compareRows(a: BreakdownRow, b: BreakdownRow): number {
+  const av = sortValue(a, sortKey.value)
+  const bv = sortValue(b, sortKey.value)
+  if (av.valid !== bv.valid) return av.valid ? -1 : 1
+  if (av.value !== bv.value) {
+    return sortDesc.value ? bv.value - av.value : av.value - bv.value
+  }
+  return 0
+}
+
+function toggleSort(key: SortKey) {
+  if (sortKey.value === key) {
+    sortDesc.value = !sortDesc.value
+  } else {
+    sortKey.value = key
+    sortDesc.value = true
+  }
+}
+
+function sortArrow(key: SortKey): string {
+  if (sortKey.value !== key) return ''
+  return sortDesc.value ? '▼' : '▲'
+}
+
+function togglePlayer(ownerSlot: number) {
+  selectedPlayer.value = selectedPlayer.value === ownerSlot ? null : ownerSlot
+}
+
+const breakdownDisplayRows = computed<BreakdownViewRow[]>(() => {
+  const players = [...detailPlayers.value].sort((a, b) => compareRows(a.summary, b.summary))
+  const out: BreakdownViewRow[] = []
+  for (const player of players) {
+    const expanded = selectedPlayer.value === player.ownerSlot
+    out.push({
+      key: `player-${player.ownerSlot}`,
+      row: player.summary,
+      level: 'player',
+      ownerSlot: player.ownerSlot,
+      expanded,
+    })
+    if (!expanded) continue
+    const summaries = player.rows.filter(row => row.summary).sort(compareRows)
+    const combos = player.rows.filter(row => !row.summary).sort(compareRows)
+    summaries.forEach((row, index) => {
+      out.push({ key: `unit-${player.ownerSlot}-${index}`, row, level: 'unit' })
+    })
+    combos.forEach((row, index) => {
+      out.push({ key: `combo-${player.ownerSlot}-${index}`, row, level: 'combo' })
+    })
+  }
+  return out
 })
 
 watch(
@@ -254,11 +345,21 @@ onBeforeUnmount(() => {
                   <th>{{ t('columns.attackType') }}</th>
                   <th>{{ t('columns.damageType') }}</th>
                   <th>{{ t('columns.count') }}</th>
-                  <th>{{ t('columns.rawDamage') }}</th>
-                  <th>{{ t('columns.engineDamage') }}</th>
-                  <th>{{ t('columns.mapDamage') }}</th>
-                  <th>{{ t('columns.netDamage') }}</th>
-                  <th>{{ t('columns.percent') }}</th>
+                  <th class="sortable" :class="{ active: sortKey === 'raw' }" @click="toggleSort('raw')">
+                    {{ t('columns.rawDamage') }}<span class="sort-arrow">{{ sortArrow('raw') }}</span>
+                  </th>
+                  <th class="sortable" :class="{ active: sortKey === 'engine' }" @click="toggleSort('engine')">
+                    {{ t('columns.engineDamage') }}<span class="sort-arrow">{{ sortArrow('engine') }}</span>
+                  </th>
+                  <th class="sortable" :class="{ active: sortKey === 'effective' }" @click="toggleSort('effective')">
+                    {{ t('columns.mapDamage') }}<span class="sort-arrow">{{ sortArrow('effective') }}</span>
+                  </th>
+                  <th class="sortable" :class="{ active: sortKey === 'net' }" @click="toggleSort('net')">
+                    {{ t('columns.netDamage') }}<span class="sort-arrow">{{ sortArrow('net') }}</span>
+                  </th>
+                  <th class="sortable" :class="{ active: sortKey === 'percent' }" @click="toggleSort('percent')">
+                    {{ t('columns.percent') }}<span class="sort-arrow">{{ sortArrow('percent') }}</span>
+                  </th>
                 </tr>
               </thead>
               <colgroup>
@@ -266,26 +367,37 @@ onBeforeUnmount(() => {
               </colgroup>
               <tbody>
                 <tr
-                  v-for="(row, index) in breakdownRows"
-                  :key="`${row.source}-${row.isAttack}-${row.attackType}-${row.damageType}-${index}`"
-                  :class="{ 'summary-row': row.summary }"
+                  v-for="item in breakdownDisplayRows"
+                  :key="item.key"
+                  :class="{
+                    'summary-row': item.row.summary,
+                    'player-row': item.level === 'player',
+                    'selected': item.level === 'player' && item.expanded,
+                    'child-row': item.level !== 'player',
+                    'combo-row': item.level === 'combo',
+                  }"
+                  @click="item.level === 'player' && togglePlayer(item.ownerSlot!)"
                 >
-                  <td class="name-cell">{{ row.source }}</td>
-                  <td>{{ row.isAttack }}</td>
-                  <td>{{ row.isRanged }}</td>
-                  <td>{{ row.attackType }}</td>
-                  <td>{{ row.damageType }}</td>
-                  <td class="number">{{ row.count }}</td>
-                  <td class="number">{{ row.count > 0 ? formatFixed(row.raw, 2) : '?' }}</td>
-                  <td class="number">{{ row.engineValid ? formatFixed(row.engine, 2) : '?' }}</td>
-                  <td class="number">{{ row.effectiveValid ? formatFixed(row.effective, 2) : '?' }}</td>
-                  <td class="number strong">{{ row.netValid ? formatFixed(row.net, 2) : '?' }}</td>
-                  <td class="number percent-cell">{{ formatFixed(row.percent, 1) }}%</td>
+                  <td class="name-cell">
+                    <span v-if="item.level === 'player'" class="expand-arrow">
+                      {{ item.expanded ? '▾' : '▸' }}
+                    </span>{{ item.row.source }}
+                  </td>
+                  <td>{{ item.row.isAttack }}</td>
+                  <td>{{ item.row.isRanged }}</td>
+                  <td>{{ item.row.attackType }}</td>
+                  <td>{{ item.row.damageType }}</td>
+                  <td class="number">{{ item.row.count }}</td>
+                  <td class="number">{{ item.row.count > 0 ? formatFixed(item.row.raw, 2) : '?' }}</td>
+                  <td class="number">{{ item.row.engineValid ? formatFixed(item.row.engine, 2) : '?' }}</td>
+                  <td class="number">{{ item.row.effectiveValid ? formatFixed(item.row.effective, 2) : '?' }}</td>
+                  <td class="number strong">{{ item.row.netValid ? formatFixed(item.row.net, 2) : '?' }}</td>
+                  <td class="number percent-cell">{{ formatFixed(item.row.percent, 1) }}%</td>
                 </tr>
               </tbody>
               </table>
             </div>
-            <div v-if="breakdownRows.length === 0" class="table-empty-overlay compact">
+            <div v-if="breakdownDisplayRows.length === 0" class="table-empty-overlay compact">
               <div class="table-empty-message">
                 <span>
                   {{
